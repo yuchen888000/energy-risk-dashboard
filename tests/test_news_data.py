@@ -124,3 +124,27 @@ def test_blocked_domain_left_out():
             '"domain": "reuters.com"} ] }')
     out, _, _ = _run([_Resp(200, arts)])
     assert [a["domain"] for a in out] == ["reuters.com"]
+
+
+def test_last_good_kept_and_used_after_429():
+    news_data._last_good.clear()
+    q = '"natural gas" Europe sourcelang:english'
+    out, _, _ = _run([_Resp(200, ARTS)])
+    now = out[0]["seen"] + news_data.pd.Timedelta(hours=1)
+    news_data._last_good[(q, 7)] = (now - news_data.pd.Timedelta(minutes=30), out)
+    with pytest.raises(news_data.NewsError, match="429"):
+        _run([_Resp(429, "x")] * 3)
+    fetched_at, arts = news_data.last_good(q, 7, now=now)
+    assert arts == out and fetched_at == now - news_data.pd.Timedelta(minutes=30)
+
+
+def test_last_good_too_old_or_outside_window():
+    news_data._last_good.clear()
+    q = "q"
+    out, _, _ = _run([_Resp(200, ARTS)])
+    seen = out[0]["seen"]
+    news_data._last_good[(q, 7)] = (seen, out)
+    assert news_data.last_good(q, 7, now=seen + news_data.pd.Timedelta(hours=25)) is None
+    assert news_data.last_good("other", 7, now=seen) is None
+    news_data._last_good[(q, 7)] = (seen + news_data.pd.Timedelta(days=7), out)
+    assert news_data.last_good(q, 7, now=seen + news_data.pd.Timedelta(days=7, hours=1))[1] == []

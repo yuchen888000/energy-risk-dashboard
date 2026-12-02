@@ -372,11 +372,18 @@ def gdelt_articles(query, days):
 
 
 def gdelt_try(query, days):
-    """(articles, "") or ([], the reason in words) when GDELT gives nothing back this time."""
+    """(articles, "", "") on a fresh answer. When GDELT gives nothing back this time: the last answer it gave for
+    the same search in this server process, if under 24 hours old, as (articles, "", a note saying so), else
+    ([], the reason in words, "")."""
     try:
-        return gdelt_articles(query, days), ""
+        return gdelt_articles(query, days), "", ""
     except news_data.NewsError as e:
-        return [], str(e)
+        prev = news_data.last_good(query, days)
+        if prev is None:
+            return [], str(e), ""
+        fetched_at, arts = prev
+        return arts, "", (f"{e} just now, so these are the headlines it returned at "
+                          f"{fetched_at:%d %b %H:%M} UTC; the page asks again on the next run.")
 
 
 def headline_list_md(rows):
@@ -653,8 +660,8 @@ else:
         # Per-country headlines: the same source and filters as the recent headlines section below.
         st.write(f"**{selected_country}: recent energy headlines**")
         news_date_note()
-        _c_arts, _c_err = gdelt_try(news_data.build_query(selected_country, "energy", commodity['news_term']),
-                                    NEWS_DAYS)
+        _c_arts, _c_err, _c_old = gdelt_try(news_data.build_query(selected_country, "energy",
+                                                                   commodity['news_term']), NEWS_DAYS)
         _energy_re = _word_pattern(commodity['keywords'] + ['energy', 'oil', 'gas', 'carbon', 'power',
                                                             'fuel', 'electricity', 'pipeline', 'LNG',
                                                             'emission', 'climate',
@@ -676,7 +683,7 @@ else:
                 break
         if country_rows:
             st.markdown(headline_list_md(country_rows))
-            st.caption(GDELT_NOTE)
+            st.caption((f"{_c_old} " if _c_old else "") + GDELT_NOTE)
         elif _c_err:
             st.info(f"No headlines this time: {_c_err}. The page asks again on the next run.")
         else:
@@ -693,7 +700,7 @@ _filter_note = ("US stories are kept for WTI, and the filter does not require a 
                 "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
                 "Equinor" if IS_GAS else
                 "the filter drops US domestic stories; it does not require a European subject")
-_arts, _news_err = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
+_arts, _news_err, _news_old = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
 # Newest first from GDELT; the caps keep one site from filling the list.
 news_rows, _seen, _per_site = [], set(), {}
 for _a in _arts:
@@ -718,7 +725,7 @@ if news_rows:
     st.markdown(headline_list_md(news_rows))
     st.caption(f"{len(news_rows)} of the {len(_arts)} headlines GDELT returned for this search, at most "
                f"{MAX_HEADLINES} and at most {PER_SITE_CAP} per site, duplicates removed ({_filter_note}). "
-               + GDELT_NOTE)
+               + (f"{_news_old} " if _news_old else "") + GDELT_NOTE)
 elif _news_err:
     st.info(f"No headlines this time: {_news_err}. The page asks again on the next run. Check another news source "
             "for this week's main story.")
