@@ -99,7 +99,7 @@ if core is None:
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date, start_date)
 if ctx.is_carbon:
-    st.caption(f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}")
+    common.fold_caption(f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}", fold=False)
 
 df_analysis = core['df_analysis']
 latest_vol, avg_vol = core['latest_vol'], core['avg_vol']
@@ -341,7 +341,7 @@ NEWS_DATE_NOTE = (f"Headlines are today's ({common.berlin_today():%d %b %Y}), no
 
 def news_date_note():
     if NEWS_DATE_NOTE:
-        st.caption(NEWS_DATE_NOTE)
+        common.fold_caption(NEWS_DATE_NOTE)
 
 
 commodity_kw_re = _word_pattern(commodity['keywords'])
@@ -372,11 +372,18 @@ def gdelt_articles(query, days):
 
 
 def gdelt_try(query, days):
-    """(articles, "") or ([], the reason in words) when GDELT gives nothing back this time."""
+    """(articles, "", "") on a fresh answer. When GDELT gives nothing back this time: the last answer it gave for
+    the same search in this server process, if under 24 hours old, as (articles, "", a note saying so), else
+    ([], the reason in words, "")."""
     try:
-        return gdelt_articles(query, days), ""
+        return gdelt_articles(query, days), "", ""
     except news_data.NewsError as e:
-        return [], str(e)
+        prev = news_data.last_good(query, days)
+        if prev is None:
+            return [], str(e), ""
+        fetched_at, arts = prev
+        return arts, "", (f"{e} just now, so these are the headlines it returned at "
+                          f"{fetched_at:%d %b %H:%M} UTC. The page asks again on the next run.")
 
 
 def headline_list_md(rows):
@@ -411,13 +418,13 @@ else:
                                   value=country_years[-1], step=1)
     else:
         selected_year = country_years[0]
-    st.caption(f"Years {country_years[0]} to {country_years[-1]}: every year from {country_years[0]} for which "
+    common.fold_caption(f"Years {country_years[0]} to {country_years[-1]}: every year from {country_years[0]} for which "
                "Eurostat publishes the EU-27 value of this measure. Last Eurostat updates: "
                + ", ".join(f"{k} {v}" for k, v in country_updated.items() if v) + ". (p): Eurostat flags the "
                "value as provisional; a measure computed from a provisional input is marked too, and a country "
                "marked (p) has a provisional ranking measure.")
     if _past_end:
-        st.caption("Eurostat annual data; the year is chosen above and does not follow the end date."
+        common.fold_caption("Eurostat annual data; the year is chosen above and does not follow the end date."
                    if len(country_years) > 1 else
                    f"Eurostat annual data for {selected_year}, the only year available; it does not follow the end "
                    "date.")
@@ -444,21 +451,23 @@ else:
             f"energy × {fuel} import dependency. EU-27 {selected_year}: {fuel} is "
             f"**{eu[f'{fuel}_share']:.1f}%** of gross available energy, **{eu[f'dep_{fuel}']:.1f}%** of it "
             f"is imported (net), so net {fuel} imports are **{eu[f'{fuel}_exposure']:.1f}%** of all energy.")
-        st.caption(
+        # The sign rule stays visible: without it Norway's -2622% or a 0 for Romania reads as an error.
+        common.fold_caption("Dependency is shown as published: below 0% means a net exporter, above 100% means imports "
+                            "also refilled stocks. In the product a net exporter counts as 0.", fold=False)
+        common.fold_caption(
             f"Gross available energy is all energy a country has available (production + imports − exports "
             f"+ stock changes), from Eurostat nrg_bal_c in ktoe; import dependency is Eurostat nrg_ind_id "
             f"(net imports ÷ gross available energy of that fuel; Eurostat's fuel label: \"{M['fuel']}\"). "
             f"The product of share and dependency tells how much of a country's total "
             f"energy supply is {fuel} bought abroad, so a country that imports all its {fuel} but uses little "
-            f"of it ranks low. Dependency is shown as published: below 0% means a net exporter, above 100% "
-            f"means imports also refilled stocks. In the product a net exporter counts as 0.")
+            f"of it ranks low.")
         if fuel == 'gas':
-            st.caption("**Not included:** gas storage levels (EU filling targets under Regulation (EU) 2022/1032 as amended), how "
+            common.fold_caption("**Not included:** gas storage levels (EU filling targets under Regulation (EU) 2022/1032 as amended), how "
                        "concentrated imports are by supplier, LNG import capacity, pipeline routes, and how "
                        "gas use splits between power, industry and heating. A country can rank high here and "
                        "still be well protected by storage or diverse suppliers.")
         else:
-            st.caption("**Not included:** emergency oil stocks (EU Directive 2009/119/EC; net-importing IEA members "
+            common.fold_caption("**Not included:** emergency oil stocks (EU Directive 2009/119/EC; net-importing IEA members "
                        "also hold 90 days of net imports), supplier "
                        "concentration and refinery capacity. Gross available energy includes fuel for "
                        "international shipping (maritime bunkers), which raises the oil share of bunkering "
@@ -472,7 +481,7 @@ else:
         st.markdown(
             f"Ranked by **greenhouse-gas emissions per million euro of GDP at 2020 prices**. "
             f"EU-27 {selected_year}: **{eu['ghg_int']:.0f} tCO2e per M€**.")
-        st.caption(
+        common.fold_caption(
             "What it measures: total greenhouse-gas emissions excluding land use and the memo items "
             "(international aviation and maritime bunkers) (Eurostat env_air_gge, TOTX4_MEMO) divided by GDP in chain-linked volumes (nama_10_gdp, CLV20_MEUR), so a fall over "
             "time is a fall in emissions per unit of real output, not an effect of inflation. Levels across "
@@ -491,7 +500,7 @@ else:
     cr_df.index = cr_df.index + 1   # rank
     cr_df.index.name = 'Rank'
     if not_ranked:
-        st.caption(f"Not ranked for {selected_year} (Eurostat has no value for at least one input of the "
+        common.fold_caption(f"Not ranked for {selected_year} (Eurostat has no value for at least one input of the "
                    "measure): " + ", ".join(not_ranked) + ".")
 
     if cr_df.empty:
@@ -524,7 +533,7 @@ else:
                 # Which countries EUAs cover (European Commission, About the EU ETS, read 2026-10-23).
                 _outside = [c for c in ("Turkey", "Switzerland", "United Kingdom") if c in set(cr_df['Country'])]
                 if _outside:
-                    st.caption("The EU ETS covers the EU-27, Iceland, Liechtenstein and Norway; "
+                    common.fold_caption("The EU ETS covers the EU-27, Iceland, Liechtenstein and Norway; "
                                + (", ".join(_outside[:-1]) + " and " + _outside[-1] if len(_outside) > 1 else _outside[0])
                                + (" is" if len(_outside) == 1 else " are")
                                + " not in it (Switzerland has its own ETS, linked to the EU ETS since 2020).")
@@ -549,7 +558,7 @@ else:
             st.metric(M['measure'], f"{row[mcol]:.1f}{_p}", help=f"Rank {rank} of {n_ranked}; EU-27 "
                       f"{eu[mcol]:.1f}{' (p)' if is_provisional(eu, mcol) else ''}."
                       + (" (p): provisional in Eurostat." if _p else ""))
-            st.caption(f"Rank {rank} of {n_ranked} countries with data.")
+            common.fold_caption(f"Rank {rank} of {n_ranked} countries with data.")
 
             def _fmt(col, f="{:.1f}"):
                 v = row[col]
@@ -647,14 +656,14 @@ else:
             plt.tight_layout()
             st.pyplot(fig_tcr)
         if _missing:
-            st.caption(f"Eurostat publishes no {' or '.join(_missing)} for {selected_country} in "
+            common.fold_caption(f"Eurostat publishes no {' or '.join(_missing)} for {selected_country} in "
                        f"{country_years[0]} to {country_years[-1]}, so no trend is drawn for it.")
 
         # Per-country headlines: the same source and filters as the recent headlines section below.
         st.write(f"**{selected_country}: recent energy headlines**")
         news_date_note()
-        _c_arts, _c_err = gdelt_try(news_data.build_query(selected_country, "energy", commodity['news_term']),
-                                    NEWS_DAYS)
+        _c_arts, _c_err, _c_old = gdelt_try(news_data.build_query(selected_country, "energy",
+                                                                   commodity['news_term']), NEWS_DAYS)
         _energy_re = _word_pattern(commodity['keywords'] + ['energy', 'oil', 'gas', 'carbon', 'power',
                                                             'fuel', 'electricity', 'pipeline', 'LNG',
                                                             'emission', 'climate',
@@ -676,7 +685,9 @@ else:
                 break
         if country_rows:
             st.markdown(headline_list_md(country_rows))
-            st.caption(GDELT_NOTE)
+            if _c_old:
+                common.fold_caption(_c_old, fold=False)
+            common.fold_caption(GDELT_NOTE)
         elif _c_err:
             st.info(f"No headlines this time: {_c_err}. The page asks again on the next run.")
         else:
@@ -693,7 +704,7 @@ _filter_note = ("US stories are kept for WTI, and the filter does not require a 
                 "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
                 "Equinor" if IS_GAS else
                 "the filter drops US domestic stories; it does not require a European subject")
-_arts, _news_err = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
+_arts, _news_err, _news_old = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
 # Newest first from GDELT; the caps keep one site from filling the list.
 news_rows, _seen, _per_site = [], set(), {}
 for _a in _arts:
@@ -716,7 +727,10 @@ if 0 < len(news_rows) < MIN_HEADLINES and not _past_end:
                 "can miss the main story of the week. Check another news source before reading anything into it.")
 if news_rows:
     st.markdown(headline_list_md(news_rows))
-    st.caption(f"{len(news_rows)} of the {len(_arts)} headlines GDELT returned for this search, at most "
+    # Saved headlines carry their time on a line of its own, so the shortened note cannot hide it.
+    if _news_old:
+        common.fold_caption(_news_old, fold=False)
+    common.fold_caption(f"{len(news_rows)} of the {len(_arts)} headlines GDELT returned for this search, at most "
                f"{MAX_HEADLINES} and at most {PER_SITE_CAP} per site, duplicates removed ({_filter_note}). "
                + GDELT_NOTE)
 elif _news_err:
@@ -759,7 +773,7 @@ st.markdown(f"**{_vs['headline']}**" + (f"  \n{_vs['headline2']}" if _vs['headli
 # The roll days the heading points to, in one line (the same line as the Risk page, common.roll_line).
 _roll_line = common.roll_line(commodity['ticker'], core.get('rolls'))
 if _roll_line:
-    st.caption(_roll_line)
+    common.fold_caption(_roll_line)
 
 
 def garch_10d_path(g):
@@ -1106,7 +1120,7 @@ check_tbl = pd.DataFrame(checks, columns=['Check', 'Fires when', 'Latest', 'Fire
 check_tbl['Fires now'] = check_tbl['Fires now'].map(lambda v: 'n/a' if v is None else 'Yes' if v else 'No')
 st.dataframe(check_tbl, hide_index=True, width="stretch")
 if IS_BRENT and tail_roll_fact:
-    st.caption(tail_roll_fact)
+    common.fold_caption(tail_roll_fact)
 
 if anomalies:
     for a in anomalies:
@@ -1155,13 +1169,13 @@ _lv = common.last_value_note(commodity['ticker'], end_date, _asof)
 _kind = ("the last value is a live price, not a settlement" if "latest price" in _lv else
          "the last value may not yet be the settlement" if "may not yet be the settlement" in _lv else
          "the last value may be an intraday London price" if "London session" in _lv else "")
-st.caption(f"Reference window: {ref_source}. Latest values: {_asof:%d %b %Y}" + (f" ({_kind})" if _kind else "") + "."
+common.fold_caption(f"Reference window: {ref_source}. Latest values: {_asof:%d %b %Y}" + (f" ({_kind})" if _kind else "") + "."
            + " The GARCH check is fitted on this window; the Risk page fits its GARCH on the whole selected range, so "
-           "its day-10 forecast differs.")
+           "its day-10 forecast differs.", fold=False)
 if corr_gap_note and has_corr_ref:
-    st.caption(corr_gap_note)
+    common.fold_caption(corr_gap_note)
 with st.expander("How the checks are built"):
-    st.caption(_check_notes)
+    common.fold_caption(_check_notes)
 
 
 # ─── Section 4: AI Risk Narrative (LLM) ───
@@ -1591,18 +1605,18 @@ if narrative:
         f"{_safe}</div>",
         unsafe_allow_html=True
     )
-    st.caption(f"Figures it was given that are not elsewhere on this page: VaR 95% {float(var_95):.2f}%"
+    common.fold_caption(f"Figures it was given that are not elsewhere on this page: VaR 95% {float(var_95):.2f}%"
                + (f", current GARCH volatility {common.fmt_vol(garch['current_cond_vol'])}" if garch is not None else "")
                + ". The summary is machine-written: check it against the figures above.")
-    st.caption(f"Generated by Claude ({AI_MODEL}) · data as of {df_analysis.index[-1]:%d %b %Y} · {_ai_scope} "
+    common.fold_caption(f"Generated by Claude ({AI_MODEL}) · data as of {df_analysis.index[-1]:%d %b %Y} · {_ai_scope} "
                "Cached for 30 minutes for identical inputs." + _dropped_note)
 elif narrative_dropped:
-    st.caption("AI summary withheld: every sentence asked the reader to watch for a level the data had "
+    common.fold_caption("AI summary withheld: every sentence asked the reader to watch for a level the data had "
                "already passed.")
 elif error == "no_key":
-    st.caption("AI summary not enabled in this deployment (no API key). " + _ai_scope)
+    common.fold_caption("AI summary not enabled in this deployment (no API key). " + _ai_scope)
 else:
-    st.caption("AI summary temporarily unavailable; the statistics above are unaffected. The page asks again on the "
+    common.fold_caption("AI summary temporarily unavailable; the statistics above are unaffected. The page asks again on the "
                "next run.")
 
 

@@ -176,3 +176,12 @@ def test_header_uses_own_closes_when_series_shows_the_front_contract():
     src = open(os.path.join(HERE, "..", "common.py"), encoding="utf-8").read()
     body = src[src.index("def show_price_header("):src.index("def _raw_close(")]
     assert "if t == front and own_ok:" in body
+
+
+def test_roll_line_says_when_yahoo_switched_early():
+    # Brent on 3 Dec 2026: BZ=F moved to Mar 27 while Feb 27 trades until 30 Dec.
+    rc = {"rolls": [(pd.Timestamp("2026-12-01"), "BZG27.NYM", 0, 0), (pd.Timestamp("2026-12-03"), "BZH27.NYM", 0, 0)],
+          "unknown": [], "adjusted_vol": 2.69}
+    s = common.roll_line("BZ=F", rc)
+    assert "01 Dec 2026 (to the Feb 27 contract)" in s
+    assert "which `BZ=F` switched to before the Feb 27 contract stops trading on 30 Dec" in s

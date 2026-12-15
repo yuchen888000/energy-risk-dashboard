@@ -289,8 +289,17 @@ def flexible_run(prices, cost_per_day):
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_eex_year(year):
     """EUA primary-auction clearing prices (€/tCO2) for one year, one value per auction day."""
-    r = requests.get(EEX_URL.format(year=year), headers=_HEADERS, timeout=60)
-    r.raise_for_status()
+    # EEX sometimes drops the connection mid-download (3 Dec 2026, the 2023 file: "Connection reset by peer"):
+    # two more tries before the page reports the year as missing.
+    for _try in range(3):
+        try:
+            r = requests.get(EEX_URL.format(year=year), headers=_HEADERS, timeout=60)
+            r.raise_for_status()
+            break
+        except (requests.ConnectionError, requests.Timeout):
+            if _try == 2:
+                raise
+            time.sleep(2 * (_try + 1))
     raw = pd.read_excel(io.BytesIO(r.content), header=None, engine="openpyxl")
 
     # The report opens with title rows; the header row has a "Date" cell and an "Auction Price" cell.

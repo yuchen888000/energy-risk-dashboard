@@ -8,8 +8,9 @@ copyright line that allows them only in a personal feed reader for personal, non
 terms (section 15) do not allow taking metadata out of its feeds, so none of them is used.
 
 GDELT allows one request every 5 seconds per address and answers HTTP 429 above that. A request waits for the
-gap, a 429 is retried once, and every failure raises NewsError with the reason, so the page can say why no
-headline came back and a failed query is not cached.
+gap, a 429 is retried twice, and every failure raises NewsError with the reason, so the page can say why no
+headline came back and a failed query is not cached. The last successful answer per query is kept (last_good),
+so a refused request can fall back to headlines fetched earlier, labelled with their time.
 """
 import html
 import json
@@ -28,6 +29,26 @@ TIMEOUT_S = 30
 
 _lock = threading.Lock()
 _last_call = [0.0]
+
+# The last answer GDELT gave for each (query, days), kept for the life of the server process, shared by all
+# visitors. When GDELT later refuses (HTTP 429, no answer), the page can show these with the time they were
+# fetched instead of no headline at all. Older than LAST_GOOD_MAX_AGE they are not used.
+LAST_GOOD_MAX_AGE = pd.Timedelta(hours=24)
+_last_good = {}
+
+
+def last_good(query, days, now=None):
+    """(fetched_at UTC Timestamp, articles still inside the `days` window) from the last successful fetch of this
+    query, or None when there is none or it is older than LAST_GOOD_MAX_AGE."""
+    hit = _last_good.get((query, int(days)))
+    if hit is None:
+        return None
+    now = pd.Timestamp.now(tz="UTC") if now is None else now
+    fetched_at, arts = hit
+    if now - fetched_at > LAST_GOOD_MAX_AGE:
+        return None
+    cutoff = now - pd.Timedelta(days=int(days))
+    return fetched_at, [a for a in arts if a["seen"] >= cutoff]
 
 
 class NewsError(RuntimeError):
@@ -159,4 +180,5 @@ def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic)
             continue
         out.append({"title": title, "url": a.get("url", ""), "domain": a.get("domain", ""),
                     "country": a.get("sourcecountry", ""), "seen": seen})
+    _last_good[(query, int(days))] = (pd.Timestamp.now(tz="UTC"), out)
     return out

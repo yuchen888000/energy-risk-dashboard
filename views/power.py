@@ -20,7 +20,7 @@ def _folded(label, *texts):
     if texts:
         with st.expander(label):
             for t in texts:
-                st.caption(t)
+                common.fold_caption(t)
 
 
 # Efficiencies on a higher heating value (HHV) basis, as S&P Global Platts publishes its German
@@ -262,7 +262,7 @@ if _gas_day == day.normalize() - pd.Timedelta(days=1) and len(_ttf_before):
              f"spread is {_css_prev:+.2f} €/MWh.")
     _lt_gas = common.last_trade_on("TTF=F", _gas_day)
     if _lt_gas is not None and abs(_lt_gas[1] - latest["TTF"]) >= 1:
-        st.caption(f"The last TTF trade on Yahoo Finance that day was {_lt_gas[1]:.2f} €/MWh, in the hour from "
+        common.fold_caption(f"The last TTF trade on Yahoo Finance that day was {_lt_gas[1]:.2f} €/MWh, in the hour from "
                    f"{_lt_gas[0]:%H:%M} Berlin time, against "
                    + (f"the settlement of {latest['TTF']:.2f} €/MWh" if common.futures_row_state(_gas_day) == 'close'
                       else f"{latest['TTF']:.2f} €/MWh in the day's row") + " used here.")
@@ -390,9 +390,9 @@ _bz = (common.load_close("BZ=F", _trade_day.date() - pd.Timedelta(days=7), _toda
 _from_txt = _timing_sentence(_trade_day, latest["TTF date"], latest["EUA date"],
                              *_gas_late(latest["TTF date"], _trade_day, _bz))
 _ttf_txt = f"{latest['TTF']:.2f} €/MWh"
-st.caption(f"Gas: {_hl_contract}, {_price_of(latest['TTF date'], _ttf_txt)}; not day-ahead gas, see Caveats. "
+common.fold_caption(f"Gas: {_hl_contract}, {_price_of(latest['TTF date'], _ttf_txt)}; not day-ahead gas, see Caveats. "
            f"Carbon: EEX auction of "
-           f"{latest['EUA date']:%a %d %b} ({latest['EUA']:.2f} €/t). " + _from_txt)
+           f"{latest['EUA date']:%a %d %b} ({latest['EUA']:.2f} €/t). " + _from_txt, fold=False)
 
 last_year = df[df.index > day - pd.DateOffset(years=1)]
 has_year = df.index[0] <= day - pd.DateOffset(years=1)
@@ -407,7 +407,7 @@ eff_table.columns.name = "Efficiency (HHV)"
 st.markdown("**By plant efficiency, higher heating value (HHV) basis** (S&P Global Platts publishes German "
             "spreads at 45%, 50% and 60% HHV; 50% HHV is roughly 55% on a lower heating value basis)")
 st.table(eff_table)
-st.caption(f"{period_label.capitalize()}: {last_year.index[0]:%d %b %Y} to {day:%d %b %Y}, "
+common.fold_caption(f"{period_label.capitalize()}: {last_year.index[0]:%d %b %Y} to {day:%d %b %Y}, "
            f"{len(last_year)} delivery business days (days with no EUA auction in the previous two weeks, "
            "around the year-end auction break, are left out)."
            + (f" Over the whole selected range ({df.index[0]:%d %b %Y} to {day:%d %b %Y}), the peak spread "
@@ -439,7 +439,7 @@ ax1.legend(fontsize=8, loc="upper left")
 plt.tight_layout()
 st.pyplot(fig1)
 _cheap_peak = (last_year["Power peak"] < last_year["Power base"]).mean()
-st.caption(f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
+common.fold_caption(f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
            "below baseload: solar output pushes prices down around midday, so the 08:00 to 20:00 block "
            "is not always the expensive part of the day. That is why the flexible plant below can earn "
            "money when the peak spread is negative.")
@@ -499,7 +499,7 @@ else:
 _full_q = by_q[[not (p == by_q.index[-1] and day < p.end_time.normalize()) for p in by_q.index]]
 _bars_txt = (f"; the full quarters shown range from €{_full_q['margin'].min() / 1e6:.1f}m to "
              f"€{_full_q['margin'].max() / 1e6:.1f}m" if len(_full_q) else "")
-st.caption("The bars are an upper bound: the plant runs only in the periods whose price covers its fuel and "
+common.fold_caption("The bars are an upper bound: the plant runs only in the periods whose price covers its fuel and "
            "carbon cost and pays nothing to start or stop.")
 _folded("How the margin is built", "By construction this margin cannot be negative: the plant runs in exactly the periods whose "
            "price covers its fuel and carbon cost (as a unit offering at that cost would be dispatched in the "
@@ -524,7 +524,7 @@ with st.spinner("Fetching German gas-fired generation (Energy-Charts)..."):
     gas_mw, gen_errors = power_data.load_gas_generation(day - pd.Timedelta(days=120), day)
 captured = power_data.gas_weighted_price(prices, gas_mw)
 if captured.empty:
-    st.caption("German gas-fired generation could not be loaded, so the gas-weighted price is not shown."
+    common.fold_caption("German gas-fired generation could not be loaded, so the gas-weighted price is not shown."
                + (" " + "; ".join(gen_errors) if gen_errors else ""))
 else:
     cmp = pd.DataFrame({"Gas-weighted": captured, "Peak": df["Power peak"], "Base": df["Power base"]}).dropna()
@@ -536,7 +536,7 @@ else:
         _gm_txt = (f"German gas plants produced in every period of the last 90 days (lowest output "
                    f"{_gm.min():,.0f} MW), and more when prices were high. "
                    if len(_gm) and _gm.min() > 0 else "German gas plants produce more when prices are high. ")
-        st.caption("A check on the peak block: " + _gm_txt +
+        common.fold_caption("A check on the peak block: " + _gm_txt +
                    "It is a day-ahead capture price, not what the plants sold at: output sold forward "
                    "earns the forward price instead. Generation: Energy-Charts (Fraunhofer ISE) public net generation, fossil gas; "
                    "power plants for the public supply only, industrial self-generation not included.")
@@ -639,7 +639,7 @@ r3.metric(f"1-in-20 day-on-day fall in the {PLANT_MW} MW flexible plant's daily 
 if len(_full) >= 2 * _LOOKBACK:
     _bt_css, _bt_n = _fall_backtest(_full["dCSS"].dropna())
     _bt_flex, _bt_nf = _fall_backtest(_full["dFlex"].dropna())
-    st.caption(f"Backtest: measured against the 1-in-20 fall of the {_LOOKBACK} changes before each day, the peak spread "
+    common.fold_caption(f"Backtest: measured against the 1-in-20 fall of the {_LOOKBACK} changes before each day, the peak spread "
                f"fell further on {_bt_css} of the last {_bt_n} changes and the flexible plant's margin on {_bt_flex} of "
                f"the last {_bt_nf}. About {0.05 * _bt_n:.0f} would be expected if the 1-in-20 held"
                + (", so these figures have recently been too small." if min(_bt_css, _bt_flex) > 0.05 * _bt_n * 1.2
@@ -693,7 +693,7 @@ if sp_css is not None:
                 f"(last {len(recent)} changes: {_peak_mean(recent.index):.2f} €/MWh)")
         return out + "."
 
-    st.caption(
+    common.fold_caption(
         _stress_text(sp_css, "peak spread", lambda x: f"{x:.2f} €/MWh") + " "
         + (_stress_text(sp_flex, "flexible plant", lambda x: f"€{max(0.0, x) / 1e6:.2f}m") if sp_flex else ""))
     _folded("How the stress period is chosen",
@@ -708,7 +708,7 @@ if sp_css is not None:
         "1-in-20 fall, the search starts with the power data in 2020, and the window rule is the Risk page's."
     )
 else:
-    st.caption(f"No stress period: the power data since {_stress_from:%b %Y} has no run of "
+    common.fold_caption(f"No stress period: the power data since {_stress_from:%b %Y} has no run of "
                f"{common.STRESS_WINDOW} day-on-day changes within {common.STRESS_MAX_SPAN} calendar days.")
 
 fig3, ax3 = plt.subplots(figsize=(14, 3.5))
@@ -720,13 +720,14 @@ ax3.set_title("30-day volatility of the day-on-day change in the peak clean spar
 plt.tight_layout()
 st.pyplot(fig3)
 
-st.caption(
+common.fold_caption(
     f"These figures measure how much the margin moves from one delivery day to the next. They are not a "
     f"loss on a position: each day's margin is fixed once the day-ahead auction clears, and output and fuel "
     f"bought or sold forward are not exposed to it. The flexible plant cannot earn less than zero on a day (it stays "
     f"off), so a 1-in-20 fall of €{flex_fall95 / 1e6:.2f}m means a good day followed by a much weaker one. The changes "
     "include the days on which `TTF=F` switches to the next monthly contract: part of that day's change is the "
-    "price gap between two contracts, and the fuel cost (TTF ÷ 0.5) doubles it."
+    "price gap between two contracts, and the fuel cost (TTF ÷ 0.5) doubles it.",
+    fold=False,
 )
 _folded("Caveats",
     "Power is the day-ahead price, while gas is the TTF front-month future, so the tenors "
@@ -857,7 +858,7 @@ st.write(f"The plant buys the gas for {month_label} on TTF {delivery_month:%b %y
 
 if _mode == "none":
     wait = None
-    st.caption(f"No price for `{contract}` within {_TTF_MAX_AGE} days of {ttf_last_date:%d %b %Y} in this page's "
+    common.fold_caption(f"No price for `{contract}` within {_TTF_MAX_AGE} days of {ttf_last_date:%d %b %Y} in this page's "
                "data, so no range is shown: the page downloads the monthly contracts from two months before today to "
                "five months after, and Yahoo Finance no longer lists expired ones.")
 else:
@@ -868,7 +869,7 @@ else:
                                                    busdaycal=common.NYMEX_BDAYS)))
     wait = common.garch_price_range(fit_series, horizon=_horizon)
     if wait is None:
-        st.caption("TTF price range unavailable: the GARCH model could not be fitted on this date range.")
+        common.fold_caption("TTF price range unavailable: the GARCH model could not be fitted on this date range.")
 if wait is not None:
     # The range is fitted on fit_series and applied to price_now; scale is 1 except in the approximation,
     # where TTF=F's relative range is applied to the next contract's price.
@@ -1008,7 +1009,7 @@ if wait is not None:
         _method = (f"GARCH(1,1) with Student-t shocks fitted on daily log returns of `TTF=F` from "
                    f"{fit_start:%d %b %Y} to {price_date:%d %b %Y}. Monthly roll jumps in `TTF=F` feed into the "
                    "fitted volatility." + _roll_txt + _fit_note)
-    st.caption("**This is the risk of waiting, not a forecast of direction.** The model has no view on whether "
+    common.fold_caption("**This is the risk of waiting, not a forecast of direction.** The model has no view on whether "
                "TTF goes up or down: its mean return is set to zero, so the range is centred on the last price.")
     _folded("How the range is built",
         f"Method: {_method} 10,000 simulated paths over {_horizon} NYMEX business days"
@@ -1025,7 +1026,7 @@ _by_source = {}
 for _y, _s in sorted(power_sources.items()):
     _by_source.setdefault(_s, []).append(_y)
 _src = "; ".join(f"{s} ({ys[0]}{' to ' + str(ys[-1]) if len(ys) > 1 else ''})" for s, ys in _by_source.items())
-st.caption(f"Power, DE-LU day-ahead: {_src}.")
-st.caption(f"EUA: EEX primary-auction clearing prices, €/tCO2 ({eua_auctions.index.min():%d %b %Y} to "
+common.fold_caption(f"Power, DE-LU day-ahead: {_src}.")
+common.fold_caption(f"EUA: EEX primary-auction clearing prices, €/tCO2 ({eua_auctions.index.min():%d %b %Y} to "
            f"{eua_auctions.index.max():%d %b %Y}), carried forward at most two weeks between auctions. The "
            "auction is for spot allowances, so it can differ from the December future the market quotes.")
