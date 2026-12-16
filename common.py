@@ -3098,13 +3098,15 @@ def beyond_history_sentence(names, moves, summ):
         # The same move read as a price change with a fixed quantity, the measure of a futures desk and of the
         # scenarios above: a loss of the same size needs the same percentage change of the price.
         fq_beyond = (r < wf) if fall else (r > wf)
-        bit = (f"{k} {r:+.1%} is {'beyond' if k in over else 'within'} its worst 10-day {word} in the data as a sum "
-               f"of daily returns ({w:+.1%}, ending {e:%d %b %Y}), and {'beyond' if fq_beyond else 'within'} it as a "
-               f"price change with a fixed quantity ({wf:+.1%}, ending {ef:%d %b %Y}).")
+        # Lead with the fixed-quantity reading, the one a futures desk uses; the sum of daily returns follows.
+        bit = (f"{k} {r:+.1%} is {'beyond' if fq_beyond else 'within'} its worst 10-day {word} in the data as a "
+               f"price change with a fixed quantity ({wf:+.1%}, ending {ef:%d %b %Y}); as a sum of daily returns it "
+               f"is {'beyond' if k in over else 'within'} it ({w:+.1%}, ending {e:%d %b %Y}).")
         bits.append(bit)
     if not bits and not rest:
         return ""
-    lead = "The move is a sum of daily returns, the P&L of a constant euro notional. "
+    lead = ("The move is a sum of daily returns (the P&L of a constant euro notional); a desk holding a fixed number "
+            "of contracts reads it as a price change. ")
     tail = (" The other legs are within theirs." if bits and rest else
             "Each leg is within its own worst 10-day move in the data in this measure." if rest else "")
     return (lead + " ".join(bits) + tail).replace("  ", " ") + note

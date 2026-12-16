@@ -762,12 +762,12 @@ def test_beyond_history_uses_sums_of_daily_returns_when_given():
     s = common.beyond_history_sentence(["TTF Natural Gas", "Brent Crude Oil"], [-0.759, -0.007],
                                         dict(summ, **{"Brent Crude Oil": dict(summ["TTF Natural Gas"])}))
     # 16 Dec 2026 audit: the same move is also judged as a price change with a fixed quantity, where it is beyond.
-    assert s == ("The move is a sum of daily returns, the P&L of a constant euro notional. TTF Natural Gas -75.9% is "
-                 "within its worst 10-day fall in the data as a sum of daily returns (-77.0%, ending 21 Mar 2022), "
-                 "and beyond it as a price change with a fixed quantity (-57.6%, ending 21 Mar 2022). The other legs "
-                 "are within theirs.")
+    assert s == ("The move is a sum of daily returns (the P&L of a constant euro notional); a desk holding a fixed "
+                 "number of contracts reads it as a price change. TTF Natural Gas -75.9% is beyond its worst 10-day "
+                 "fall in the data as a price change with a fixed quantity (-57.6%, ending 21 Mar 2022); as a sum of "
+                 "daily returns it is within it (-77.0%, ending 21 Mar 2022). The other legs are within theirs.")
     s = common.beyond_history_sentence(["TTF Natural Gas"], [-0.80], summ)
-    assert "TTF Natural Gas -80.0% is beyond its worst 10-day fall in the data as a sum of daily returns (-77.0%" in s
+    assert "as a sum of daily returns it is beyond it (-77.0%" in s
 
 
 def test_nonpositive_closes_are_named():

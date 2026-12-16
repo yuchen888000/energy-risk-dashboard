@@ -1147,7 +1147,8 @@ else:
         _prior_var = (float(_bt_lim['VaR95'].iloc[-1]) if len(_bt_lim) and _bt_lim.index[-1] == pnl.index[-1]
                       else None)
         common.fold_caption(
-            f"Book P&L on {_bk_end:%d %b %Y}: {common.eur_m(_pnl_last)}"
+            f"Book P&L on {_bk_end:%d %b %Y}, the latest day with a price for every position: "
+            f"{common.eur_m(_pnl_last)}"
             + ((", beyond" if -_pnl_last > _prior_var else ", within")
                + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var and _pnl_last < 0
                else ".")
