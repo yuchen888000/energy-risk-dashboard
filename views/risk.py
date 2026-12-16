@@ -257,7 +257,7 @@ group_events = {
     "gas": {d: macro_events[d] for d in _GAS_EVENTS},
     "carbon": {d: macro_events[d] for d in _CARBON_EVENTS},
     "copper": {"2025-07-08": "US announces 50% copper tariff",
-               "2025-07-30": "Refined copper left out of US tariff",
+               "2025-07-31": "Refined copper left out of US tariff (announced 30 Jul)",
                # Reuters via AJOT, 10 Sep 2026: the White House plan for a refined copper duty had stalled; COMEX
                # copper fell 4.95% that day from its record settlement of 9 Sep.
                "2026-09-10": "Report: US refined copper duty plan stalls"},

@@ -132,7 +132,7 @@ def test_event_groups_on_the_risk_page():
         exec(block, ns)
         ev = ns["macro_events"]
         if name == "Copper (COMEX)":
-            assert set(ev) == {"2025-07-08", "2025-07-30", "2026-09-10"}
+            assert set(ev) == {"2025-07-08", "2025-07-31", "2026-09-10"}
         elif name == "Diesel (NY Harbor ULSD)":
             assert "2023-02-05" in ev and "2026-04-08" in ev and "2021-07-14" not in ev and "2024-01-01" not in ev
             assert list(ev) == sorted(ev)
