@@ -238,25 +238,32 @@ macro_events = {
     "2026-04-08": "US-Iran ceasefire (announced 7 Apr)",
     "2028-01-01": "EU ETS 2 starts (postponed)",
 }
-# Events of the two commodities added on 16 Dec 2026, by group (the commodity's "events" entry). Diesel shows the
-# oil events of the list above and these; copper only its own; the other commodities show the list above as before.
+# Events by group (the commodity's "events" entry): each chart shows the events that bear on its own price.
 # Sources: EU oil-products ban, AP and NPR 3 to 5 Feb 2023; Russian diesel export ban, Moscow Times 8 Jul 2026;
 # tanker strikes, US Central Command release of 8 Sep 2026 (S&P Global 9 Sep 2026); the Saudi East-West pipeline,
 # attacked on 10 Sep and shut as a precaution on 11 Sep by the Saudi energy ministry (S&P Global 16 Sep 2026, The
 # National 11 Sep 2026); copper tariff, NBC News and Argus 8 Jul 2025; refined copper exempted, White House
 # fact sheet and proclamation of 30 Jul 2025 (the COMEX fall is in the 31 Jul settlement).
 _OIL_EVENTS = ("2022-02-24", "2022-06-03", "2022-12-05", "2026-02-28", "2026-03-02", "2026-04-08")
+_GAS_EVENTS = ("2022-02-24", "2022-09-26", "2023-02-15", "2026-02-28", "2026-03-02", "2026-04-08")
+_CARBON_EVENTS = ("2021-07-14", "2022-02-24", "2023-04-18", "2024-01-01", "2026-01-01", "2028-01-01")
+_oil = {**{d: macro_events[d] for d in _OIL_EVENTS},
+        "2026-09-08": "US strikes Iranian tankers, Saudi pipeline shut 11 Sep"}
 group_events = {
-    "oil": {**{d: macro_events[d] for d in _OIL_EVENTS},
-            "2023-02-05": "EU ban on Russian oil products applies",
-            "2026-07-08": "Russia bans diesel exports",
-            "2026-09-08": "US strikes Iranian tankers, Saudi pipeline shut 11 Sep"},
+    "oil": _oil,
+    "diesel": {**_oil,
+               "2023-02-05": "EU ban on Russian oil products applies",
+               "2026-07-08": "Russia bans diesel exports"},
+    "gas": {d: macro_events[d] for d in _GAS_EVENTS},
+    "carbon": {d: macro_events[d] for d in _CARBON_EVENTS},
     "copper": {"2025-07-08": "US announces 50% copper tariff",
                "2025-07-30": "Refined copper left out of US tariff",
                # Reuters via AJOT, 10 Sep 2026: the White House plan for a refined copper duty had stalled; COMEX
                # copper fell 4.95% that day from its record settlement of 9 Sep.
                "2026-09-10": "Report: US refined copper duty plan stalls"},
 }
+# Every labelled date, to name the event of a worst day below.
+_all_events = {d: l for g in group_events.values() for d, l in g.items()} | macro_events
 if commodity.get("events") in group_events:
     macro_events = dict(sorted(group_events[commodity["events"]].items()))
 
@@ -717,8 +724,13 @@ _worst_recent_day = _recent_ret.idxmin()
 _worst_full_day = returns_clean.idxmin()
 vc4.metric("Max daily loss", f"{_recent_ret.min() * 100:.2f}%",
            help=f"Worst daily return in the last {var_days} trading days, on {_worst_recent_day:%d %b %Y}.")
-vc4.caption(f"on {_worst_recent_day:%d %b %Y}; {full_label}: **{returns_clean.min() * 100:.2f}%** "
-            f"({_worst_full_day:%d %b %Y})")
+def _event_of(day):
+    """The labelled event dated `day` (events are dated by the settlement they moved), or ''."""
+    return f", {_all_events[f'{day:%Y-%m-%d}']}" if f"{day:%Y-%m-%d}" in _all_events else ""
+
+
+vc4.caption(f"on {_worst_recent_day:%d %b %Y}{_event_of(_worst_recent_day)}; {full_label}: "
+            f"**{returns_clean.min() * 100:.2f}%** ({_worst_full_day:%d %b %Y}{_event_of(_worst_full_day)})")
 _var_notes = []
 _var_notes.append(f"Expected Shortfall (ES) 97.5% is the average return on the days at or below the 2.5% quantile "
            f"({_n_tail} of the last {var_days} days): the average loss in the worst 2.5% of days. The Basel Committee "

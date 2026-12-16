@@ -98,6 +98,7 @@ def build_commodities(carbon):
             # narrows (news_data.gdelt_query). Single words under three letters are rejected by GDELT.
             "news_query": '("natural gas" OR LNG OR "gas price" OR "gas storage" OR TTF) (Europe OR European OR Dutch OR Germany OR Britain)',
             "news_term": "gas",   # one word for the per-country search
+            "events": "gas",
         },
         "WTI Crude Oil": {
             "ticker": "CL=F",
@@ -110,6 +111,7 @@ def build_commodities(carbon):
             "news_query": '("crude oil" OR "oil price" OR WTI OR "oil market" OR OPEC OR Cushing OR "US crude" OR shale)',
             "news_term": "oil",
             "keep_us": True,     # a NYMEX contract: US inventory and production stories are kept
+            "events": "oil",
         },
         "Brent Crude Oil": {
             "ticker": "BZ=F",
@@ -118,6 +120,7 @@ def build_commodities(carbon):
             "keywords": ['oil', 'crude', 'Brent', 'OPEC', 'petroleum', 'North Sea'] + OIL_BARREL_TERMS,
             "news_query": '(Brent OR "crude oil" OR "oil price" OR "oil market" OR OPEC)',
             "news_term": "oil",
+            "events": "oil",
         },
         # NYMEX NY Harbor ULSD (HO=F): a US contract in $/gallon, the free daily diesel price on Yahoo Finance. It is
         # not ICE Low Sulphur Gasoil, the European benchmark, which has no free daily series (checked 16 Dec 2026).
@@ -132,7 +135,7 @@ def build_commodities(carbon):
             "news_query": '(diesel OR distillate OR gasoil OR "heating oil" OR ULSD) (price OR prices OR futures OR market OR exports OR stocks)',
             "news_term": "diesel",
             "keep_us": True,     # a US contract: EIA stocks and New York Harbor stories are kept
-            "events": "oil",
+            "events": "diesel",
         },
         carbon["name"]: {
             "ticker": carbon["ticker"],
@@ -144,6 +147,7 @@ def build_commodities(carbon):
                          'carbon permit', 'carbon allowance', 'emission allowance', 'carbon border'],
             "news_query": '("EU ETS" OR "carbon price" OR "carbon market" OR "emissions trading" OR "carbon allowance")',
             "news_term": "carbon",
+            "events": "carbon",
         },
         # COMEX copper (HG=F), $/lb. Not LME copper: LME prices may not be shown on a public website without an LME
         # licence (LME data distribution page, read 16 Dec 2026).
@@ -1730,11 +1734,14 @@ def crack_spread(ho, bz):
 # 2026, Enerdata 4 Nov 2026); US refined copper duty: proclamation of 30 Jul 2025 (govinfo DCPD-202500810), no decision
 # reported by 1 Dec 2026 (energynews.pro, 1 Dec 2026).
 WATCH = {
+    # Russian ban: extended on 31 Oct 2026 to 31 Jan 2027 for producers, with monthly exemptions for some suppliers
+    # (Bloomberg via gCaptain, 31 Oct 2026; Enerdata, Nov 2026).
     "HO=F": ("16 Dec 2026", "EIA's weekly US distillate stocks (Wednesdays), and Russia's ban on diesel exports, "
-                            "which runs to 31 Jan 2027."),
-    "HG=F": ("16 Dec 2026", "a US duty on refined copper. The July 2025 tariff proclamation left the President to "
+                            "which runs to 31 Jan 2027 with monthly exemptions for some producers."),
+    # No proclamation published by 11 Dec 2026 (Skillings copper-tariff tracker, updated 11 Dec 2026).
+    "HG=F": ("11 Dec 2026", "a US duty on refined copper. The July 2025 tariff proclamation left the President to "
                             "decide on 15% from 1 Jan 2027 and 30% from 2028; a September report said the plan had "
-                            "stalled, and no decision had been published by 16 Dec 2026. A duty would lift COMEX "
+                            "stalled, and no decision had been published by 11 Dec 2026. A duty would lift COMEX "
                             "against LME, no duty keeps them close."),
 }
 
