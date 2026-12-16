@@ -778,6 +778,10 @@ else:
     st.info(f"GDELT returned {len(_arts)} headlines for this search, none of which passed the filter "
             f"({_filter_note}). Check another news source for this week's main story.")
 
+# The dated line on what to watch, the same as on the Risk page: it does not depend on GDELT.
+if common.watch_line(commodity['ticker']):
+    common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
+
 
 # ─── Section 3: Statistical checks ───
 _asof = df_analysis.index[-1]

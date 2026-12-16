@@ -165,6 +165,10 @@ DEFAULT_START = dt.date(2020, 1, 1)
 # Diesel and copper are compared with Brent (diesel's daily correlation with Brent since 2017 is about 0.77, with
 # the carbon series about 0.07); the other commodities with carbon, and carbon with TTF.
 BRENT_COMPARED = ("HO=F", "HG=F")
+# The oil benchmarks are compared with each other (16 Dec 2026 audit: Brent's daily correlation with the carbon series
+# is about 0.02, with WTI about 0.94), the two added commodities with Brent.
+OIL_COMPARE = {"HO=F": ("BZ=F", "Brent Crude Oil ($/barrel)"), "HG=F": ("BZ=F", "Brent Crude Oil ($/barrel)"),
+               "BZ=F": ("CL=F", "WTI Crude Oil ($/barrel)"), "CL=F": ("BZ=F", "Brent Crude Oil ($/barrel)")}
 # Tickers shown from settlements only. During US trading Yahoo's latest HG=F row follows the most active contract
 # (Mar 27 on 16 Dec 2026) while its settled rows follow the front month (Dec 26), so a live row next to a settled one
 # would give a 1-day change between two contracts (+1.84% on 16 Dec against +0.24% and +0.46% for the two contracts).
@@ -201,10 +205,10 @@ def context():
         selected_commodity=name,
         commodity=commodity,
         is_carbon=is_carbon,
-        compare_ticker=("TTF=F" if is_carbon else "BZ=F" if commodity["ticker"] in BRENT_COMPARED
-                        else carbon["ticker"]),
-        compare_label=("TTF Natural Gas (€/MWh)" if is_carbon else "Brent Crude Oil ($/barrel)"
-                       if commodity["ticker"] in BRENT_COMPARED else carbon["label"]),
+        compare_ticker=("TTF=F" if is_carbon else OIL_COMPARE[commodity["ticker"]][0]
+                        if commodity["ticker"] in OIL_COMPARE else carbon["ticker"]),
+        compare_label=("TTF Natural Gas (€/MWh)" if is_carbon else OIL_COMPARE[commodity["ticker"]][1]
+                       if commodity["ticker"] in OIL_COMPARE else carbon["label"]),
         start_date=st.session_state.get("start_date", DEFAULT_START),
         end_date=st.session_state.get("end_date", berlin_today()),
     )
