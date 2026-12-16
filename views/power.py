@@ -439,10 +439,15 @@ ax1.legend(fontsize=8, loc="upper left")
 plt.tight_layout()
 st.pyplot(fig1)
 _cheap_peak = (last_year["Power peak"] < last_year["Power base"]).mean()
+_last30 = last_year[last_year.index > last_year.index[-1] - pd.Timedelta(days=30)]
+_cheap_30 = (_last30["Power peak"] < _last30["Power base"]).mean() if len(_last30) else np.nan
+# The share is seasonal (16 Dec 2026 audit: 91% to 100% of days from April to September, 0% in December and January),
+# so the last 30 days are given next to the 12 months.
 common.fold_caption(f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
            "below baseload: solar output pushes prices down around midday, so the 08:00 to 20:00 block "
            "is not always the expensive part of the day. That is why the flexible plant below can earn "
-           "money when the peak spread is negative.")
+           "money when the peak spread is negative."
+           + (f" It is a summer pattern: in the last 30 days the share was {_cheap_30:.0%}." if pd.notna(_cheap_30) else ""))
 
 # ─── Chart 2: decomposition ───
 st.subheader("What Drives the Spread")
@@ -459,6 +464,15 @@ ax2.set_title("Spread = power price − fuel cost − carbon cost")
 ax2.legend(fontsize=8, loc="upper left")
 plt.tight_layout()
 st.pyplot(fig2)
+# Coal (16 Dec 2026 audit): German public net generation from 1 Jan to 16 Dec 2026, Energy-Charts (Fraunhofer ISE):
+# lignite 15.2%, hard coal 6.6%, fossil gas 13.3%, oil 0.6%. No free daily coal price may be shown publicly (Yahoo's
+# API2 future MTF=F has no price after 26 Dec 2025; ICE API2 needs an Argus/McCloskey licence), so there is no clean
+# dark spread here.
+common.fold_caption("Coal is not on this page: no free daily coal price may be shown publicly, so there is no clean "
+                    "dark spread. Coal still matters for the price: in 2026 to 16 Dec, lignite made about 15% and "
+                    "hard coal about 7% of Germany's public net generation, gas about 13% (Energy-Charts). In hours "
+                    "when a coal plant sets the price, the gas spread is not the margin of the plant setting it. Oil "
+                    "plants made under 1% and do not move the price.")
 
 # ─── What a flexible plant earns, and what gas plants actually captured ───
 st.subheader("What a Flexible Plant Earns")
@@ -533,21 +547,28 @@ else:
     if not cmp.empty:
         st.subheader("Do Gas Plants Run in the High-Price Hours?")
         _gm = gas_mw[gas_mw.index.tz_localize(None).normalize() > day - pd.Timedelta(days=90)].dropna()
-        _gm_txt = (f"German gas plants produced in every period of the last 90 days (lowest output "
-                   f"{_gm.min():,.0f} MW), and more when prices were high. "
-                   if len(_gm) and _gm.min() > 0 else "German gas plants produce more when prices are high. ")
+        last30 = cmp[cmp.index > cmp.index[-1] - pd.Timedelta(days=30)]
+        _vs_base = (last30['Gas-weighted'] - last30['Base']).mean()
+        _vs_peak = (last30['Gas-weighted'] - last30['Peak']).mean()
+        # Stated from the two numbers below, not assumed (16 Dec 2026 audit: the old fixed sentence "more when prices
+        # were high" stood next to -37.56 against the peak).
+        _gm_txt = ((f"German gas plants produced in every period of the last 90 days (lowest output "
+                    f"{_gm.min():,.0f} MW), so they also run outside the peak block. " if len(_gm) and _gm.min() > 0
+                    else "")
+                   + f"Over the last 30 days the price weighted by their output was {_vs_base:+.2f} €/MWh against "
+                   f"the 24-hour average and {_vs_peak:+.2f} against the 08:00 to 20:00 average"
+                   + (", so the peak spread overstates what an average gas plant earned. " if _vs_peak < 0 else ". "))
         common.fold_caption("A check on the peak block: " + _gm_txt +
                    "It is a day-ahead capture price, not what the plants sold at: output sold forward "
                    "earns the forward price instead. Generation: Energy-Charts (Fraunhofer ISE) public net generation, fossil gas; "
                    "power plants for the public supply only, industrial self-generation not included.")
-        last30 = cmp[cmp.index > cmp.index[-1] - pd.Timedelta(days=30)]
         _to = f"30 days to {cmp.index[-1]:%d %b}"
         g1, g2 = st.columns(2)
         g1.metric(f"Gas-output-weighted price minus peak price, {_to}",
                   f"{(last30['Gas-weighted'] - last30['Peak']).mean():+.2f} €/MWh",
                   help="Average over delivery business days with complete generation data (it lags the "
-                       "price data by a few days). Positive: gas plants produced more in the hours when "
-                       "the day-ahead price was above the peak-block average.")
+                       "price data by a few days). Negative: the hours gas plants ran were cheaper on average than "
+                       "the 08:00 to 20:00 block, because they also run at night.")
         g2.metric(f"Gas-output-weighted price minus baseload price, {_to}",
                   f"{(last30['Gas-weighted'] - last30['Base']).mean():+.2f} €/MWh")
         fig_g, ax_g = plt.subplots(figsize=(14, 3.5))
@@ -636,6 +657,14 @@ r3.metric(f"1-in-20 day-on-day fall in the {PLANT_MW} MW flexible plant's daily 
           f"€{flex_fall95 / 1e6:.2f}m",
           help=f"5th percentile of the last {len(flex_recent)} day-on-day changes in the flexible plant's "
                f"daily gross margin ({PLANT_MW} MW × hours run × average spread when running).")
+# A 30-day figure above the 1-in-20 fall needs its reason on the page (16 Dec 2026 audit: the price spike of 3 Dec 2026,
+# peak about 787 €/MWh, and the falls after it).
+_last30_chg = df["dCSS"].dropna().tail(30)
+if len(_last30_chg) and css_vol_now > css_fall95:
+    _big = _last30_chg.abs().idxmax()
+    common.fold_caption(f"The 30-day volatility is above the 1-in-20 fall because the last 30 changes include "
+                        f"{_big:%d %b %Y} ({_last30_chg[_big]:+.2f} €/MWh in the peak spread); the 1-in-20 fall is "
+                        f"the 5th percentile of {len(recent)} changes and moves little with a few days.", fold=False)
 if len(_full) >= 2 * _LOOKBACK:
     _bt_css, _bt_n = _fall_backtest(_full["dCSS"].dropna())
     _bt_flex, _bt_nf = _fall_backtest(_full["dFlex"].dropna())

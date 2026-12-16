@@ -131,7 +131,7 @@ def test_event_groups_on_the_risk_page():
         exec(block, ns)
         ev = ns["macro_events"]
         if name == "Copper (COMEX)":
-            assert set(ev) == {"2025-07-08", "2025-07-30"}
+            assert set(ev) == {"2025-07-08", "2025-07-30", "2026-09-10"}
         elif name == "Diesel (NY Harbor ULSD)":
             assert "2023-02-05" in ev and "2021-07-14" not in ev and "2024-01-01" not in ev
             assert list(ev) == sorted(ev)
@@ -161,3 +161,11 @@ def test_ho_contracts_one_tick_apart_match_only_one():
     batch = pd.DataFrame({"HO=F": [3.1581, 3.1343], "HOF27.NYM": [3.1581, 3.1343],
                           "HOG27.NYM": [3.1582, 3.1344]}, index=days)
     assert common.match_front_contract(batch, "HO=F", days[0]) == "HOF27.NYM"
+
+
+@pytest.mark.parametrize("day,front", [("2026-11-25", "2026-11-01"), ("2026-11-27", "2026-12-01"),
+                                       ("2026-12-15", "2026-12-01"), ("2026-12-29", "2026-12-01"),
+                                       ("2026-12-30", "2027-01-01")])
+def test_hg_front_delivery(day, front):
+    # COMEX 111102.E: third last business day of the contract month (Thanksgiving 26 Nov 2026 is a CME holiday).
+    assert common.hg_front_delivery(pd.Timestamp(day)) == pd.Timestamp(front)

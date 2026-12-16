@@ -8,7 +8,7 @@ copyright line that allows them only in a personal feed reader for personal, non
 terms (section 15) do not allow taking metadata out of its feeds, so none of them is used.
 
 GDELT allows one request every 5 seconds per address and answers HTTP 429 above that. A request waits for the
-gap, a 429 is retried twice, and every failure raises NewsError with the reason, so the page can say why no
+gap, a 429 is retried once, and every failure raises NewsError with the reason, so the page can say why no
 headline came back and a failed query is not cached. The last successful answer per query is kept (last_good),
 so a refused request can fall back to headlines fetched earlier, labelled with their time.
 """
@@ -24,8 +24,8 @@ import requests
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_CAP = 250            # the API returns at most this many articles per query (MAXRECORDS)
 MIN_GAP_S = 5.5            # GDELT: "Please limit requests to one every 5 seconds"
-RETRY_WAITS_S = (6.0, 10.0)   # waits before the second and third try after HTTP 429
-TIMEOUT_S = 30
+RETRY_WAITS_S = (6.0,)   # wait before a second try after HTTP 429 (one retry: three tries of 30 s kept the Market page waiting two minutes, 16 Dec 2026)
+TIMEOUT_S = 12
 
 _lock = threading.Lock()
 _last_call = [0.0]
@@ -136,7 +136,7 @@ def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic)
     Returns a list of dicts: title, url, domain (the publisher's site), country (GDELT's source country),
     seen (pandas Timestamp, UTC: when GDELT first saw the article, close to but not always its publication
     time). An empty list means GDELT answered and found nothing. Raises NewsError when GDELT does not answer,
-    is still rate-limited after two retries, or answers with an error text."""
+    is still rate-limited after one retry, or answers with an error text."""
     params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": str(GDELT_CAP),
               "timespan": f"{int(days)}d", "sort": "datedesc"}
     resp = None

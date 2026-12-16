@@ -233,6 +233,9 @@ macro_events = {
     "2026-01-01": "CBAM definitive period starts",
     "2026-02-28": "US-Israeli strikes on Iran",
     "2026-03-02": "Qatar halts LNG; IRGC official: Hormuz closed",
+    # The two-week US-Iran ceasefire announced on the evening of 7 Apr 2026 (Washington): oil's largest daily fall of
+    # 2026 came in the 8 Apr settlement (WTI -16.4%, Argus and Bloomberg Law, 8 Apr 2026).
+    "2026-04-08": "US-Iran ceasefire announced",
     "2028-01-01": "EU ETS 2 starts (postponed)",
 }
 # Events of the two commodities added on 16 Dec 2026, by group (the commodity's "events" entry). Diesel shows the
@@ -242,14 +245,17 @@ macro_events = {
 # attacked on 10 Sep and shut as a precaution on 11 Sep by the Saudi energy ministry (S&P Global 16 Sep 2026, The
 # National 11 Sep 2026); copper tariff, NBC News and Argus 8 Jul 2025; refined copper exempted, White House
 # fact sheet and proclamation of 30 Jul 2025 (the COMEX fall is in the 31 Jul settlement).
-_OIL_EVENTS = ("2022-02-24", "2022-06-03", "2022-12-05", "2026-02-28", "2026-03-02")
+_OIL_EVENTS = ("2022-02-24", "2022-06-03", "2022-12-05", "2026-02-28", "2026-03-02", "2026-04-08")
 group_events = {
     "oil": {**{d: macro_events[d] for d in _OIL_EVENTS},
             "2023-02-05": "EU ban on Russian oil products applies",
             "2026-07-08": "Russia bans diesel exports",
             "2026-09-08": "US strikes Iranian tankers, Saudi pipeline shut 11 Sep"},
     "copper": {"2025-07-08": "US announces 50% copper tariff",
-               "2025-07-30": "Refined copper left out of US tariff"},
+               "2025-07-30": "Refined copper left out of US tariff",
+               # Reuters via AJOT, 10 Sep 2026: the White House plan for a refined copper duty had stalled; COMEX
+               # copper fell 4.95% that day from its record settlement of 9 Sep.
+               "2026-09-10": "Report: US refined copper duty stalls"},
 }
 if commodity.get("events") in group_events:
     macro_events = dict(sorted(group_events[commodity["events"]].items()))
@@ -363,7 +369,11 @@ else:
         # and date the tiles.
         # Diesel's header shows the last settlement while the curve has the latest prices: the tiles are dated so the
         # two prices of the same contract are not read as one.
-        _asof_pfx = f"{last_trade:%d %b %Y}, " if (_past_end or commodity['ticker'] in common.SETTLED_ONLY) else ""
+        _asof_pfx = (f"{last_trade:%d %b %Y}, not yet settled, "
+                     if (commodity['ticker'] in common.SETTLED_ONLY and not _past_end
+                         and common.futures_row_state(last_trade) != 'close')
+                     else f"{last_trade:%d %b %Y}, " if (_past_end or commodity['ticker'] in common.SETTLED_ONLY)
+                     else "")
         if _past_end:
             st.markdown(f"⚠️ This curve is today's ({last_trade:%d %b %Y}), not as of the end date "
                         f"({end_date:%d %b %Y}). The page draws the curve from the latest prices only.")
@@ -459,6 +469,11 @@ else:
                 "of its monthly contracts still trading are available. ")
         else:
             fb_spread = front['Price'] - back['Price']
+            _mixed = front['Last trade'].normalize() != back['Last trade'].normalize()
+            # With the two ends of different days, the spread and the shape come from the last day both have a close.
+            _common_ok = _mixed and pd.notna(front.get('Common day')) and pd.notna(back.get('Common price'))
+            if _common_ok:
+                fb_spread = front['Common price'] - back['Common price']
             if abs(fb_spread) < 0.005 * front['Price']:
                 curve_shape, shape_color = "Flat", "gray"
             elif fb_spread < 0:
@@ -492,13 +507,16 @@ else:
                 _to_go = (f"{front['Last trade']:%d %b} is its last trading day." if _left == 0 else
                           f"{_left} business day{'s' if _left != 1 else ''} to expiry after the {front['Last trade']:%d %b} close.")
                 fc2.caption(f"{_to_go} Close to expiry the front month can be squeezed. {_follows}")
-            _mixed = front['Last trade'].normalize() != back['Last trade'].normalize()
-            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b %y})",
+            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b %y})" + (f", both {front['Common day']:%d %b}"
+                                                                              if _common_ok else ""),
                        f"{fb_spread:+.{common.PRICE_DECIMALS.get(commodity['ticker'], 2)}f} {curve_unit}",
-                       help=(f"Front month price of {front['Last trade']:%d %b}, {back['Delivery']:%b %y} price of "
+                       help=(f"Both ends from {front['Common day']:%d %b}, the last day every contract on the curve has "
+                             f"a close: the latest prices are from different days (front {front['Last trade']:%d %b}, "
+                             f"{back['Delivery']:%b %y} {back['Last trade']:%d %b})." if _common_ok else
+                             f"Front month price of {front['Last trade']:%d %b}, {back['Delivery']:%b %y} price of "
                              f"{back['Last trade']:%d %b}: the two ends are from different days." if _mixed
                              else _curve_words['hover']))
-            if _mixed:
+            if _mixed and not _common_ok:
                 fc3.caption(f"Front {front['Last trade']:%d %b}, back {back['Last trade']:%d %b}")
             ax_fc.scatter(labels_fc, curve['Price'], color=commodity['color'], s=30, zorder=2)
             shape_note = (
@@ -778,6 +796,24 @@ plt.tight_layout()
 st.pyplot(fig_var)
 
 
+def _exception_cluster(bt, col):
+    """' (n of them in Mon to Mon YYYY)' for the three consecutive months holding the most exceptions, when they hold at
+    least half of them; '' otherwise. A cluster in one episode reads differently from exceptions spread over the year."""
+    exc = bt.index[bt[col].astype(bool)]
+    if len(exc) < 4:
+        return ""
+    months = pd.PeriodIndex(exc, freq='M')
+    best, start = 0, None
+    for m in pd.period_range(months.min(), months.max(), freq='M'):
+        n = int(((months >= m) & (months <= m + 2)).sum())
+        if n > best:
+            best, start = n, m
+    if best * 2 < len(exc):
+        return ""
+    end = min(start + 2, months.max())
+    return f" ({best} of them in {start:%b} to {end:%b %Y})"
+
+
 def _backtest_rows(bt, n):
     rows = []
     for conf, col in [(0.95, 'Exc95'), (0.99, 'Exc99')]:
@@ -805,9 +841,10 @@ if len(_bt) >= 100:
                      for row in _rows)
     st.write(f"**VaR Backtest ({selected_commodity}), last {_n} trading days "
              f"({_bt.index.min():%d %b %Y} to {_bt.index.max():%d %b %Y}):** " + _zone_txt + " " + _kup + "."
-             + "".join(f" VaR {row['VaR level']} was exceeded {row['Exceptions'] / row['Expected']:.1f} times as often as "
-                       "expected: it understates losses at that level." for row in _rows
-                       if row['_p'] < 0.05 and row['Exceptions'] > row['Expected']))
+             + "".join(f" In this window VaR {row['VaR level']} was exceeded {row['Exceptions'] / row['Expected']:.1f} times "
+                       "as often as expected"
+                       + _exception_cluster(_bt, 'Exc95' if row['VaR level'] == '95%' else 'Exc99') + "."
+                       for row in _rows if row['_p'] < 0.05 and row['Exceptions'] > row['Expected']))
     st.dataframe(pd.DataFrame(_rows).drop(columns='_p').set_index('VaR level'), width="stretch")
     _folded("How the backtest works", f"Each day's VaR is estimated only from the {var_days} trading days before it (no look-ahead) "
                "and compared with that day's return. Kupiec also rejects too few exceptions. Basel zones: "
@@ -873,7 +910,8 @@ if garch is not None:
                 _ev.append("the 2025 US copper tariff shock (-22% on 31 Jul 2025)")
         elif _fit_from <= pd.Timestamp("2022-06-30") and _fit_to >= pd.Timestamp("2022-12-31"):
             _ev.append("the 2021-22 crisis")
-        _crisis = (", which includes " + " and ".join(_ev)) if _ev else ""
+        # A crisis in the fit period lifts the long-run level, so it explains a rising forecast only.
+        _crisis = (", which includes " + " and ".join(_ev)) if _ev and _up else ""
         common.fold_caption(f"{_jump}The forecast {'rises' if _up else 'falls'} from {common.fmt_vol(current_cond_vol)} to "
                    f"{common.fmt_vol(_d10)} by day 10 also because a GARCH forecast moves towards the model's "
                    f"long-run level, which is {'above' if _up else 'below'} today's: it comes "
@@ -1086,6 +1124,21 @@ else:
                     f"€{book_var95 / 1e6:,.2f}m of €{var_limit_m:,.1f}m used",
                     unsafe_allow_html=True)
         st.progress(min(usage, 1.0))
+        # The day's P&L and whether the VaR behind the limit holds up, next to the limit (16 Dec 2026 audit): a risk
+        # report starts with the day's P&L, and a green light on a VaR the backtest rejects must say so.
+        _pnl_last = float(pnl.iloc[-1])
+        _bt_lim = common.var_backtest(pnl, window=_LOOKBACK, test_days=_TEST_DAYS)
+        _r95 = _backtest_rows(_bt_lim, len(_bt_lim))[0] if len(_bt_lim) >= 100 else None
+        _prior_var = (float(_bt_lim['VaR95'].iloc[-1]) if len(_bt_lim) and _bt_lim.index[-1] == pnl.index[-1]
+                      else None)
+        common.fold_caption(
+            f"Book P&L on {_bk_end:%d %b %Y}: {common.eur_m(_pnl_last)}"
+            + ((", beyond" if -_pnl_last > _prior_var else ", within")
+               + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var else ".")
+            + (f" The limit uses a VaR 95% that the backtest below rejects ({_r95['Exceptions']} exceptions against "
+               f"{_r95['Expected']} expected in the last {len(_bt_lim)} days), so the usage can understate the risk."
+               if _r95 is not None and _r95['_p'] < 0.05 and _r95['Exceptions'] > _r95['Expected'] else ""),
+            fold=False)
 
         # The stress period is found first: the diversification check below and the hypothetical scenarios and
         # the reverse stress test use its covariance.
@@ -1482,7 +1535,7 @@ else:
             inst = res["inst"].get(name)
             _detail.append({"Scenario": sc["name"], "Instrument": name,
                             "Position (€m)": positions.get(name, 0.0) / 1e6,
-                            "Return over window": f"{inst['ret']:+.1%}" if inst else "no data",
+                            "Euro return over window (P&L ÷ position)": f"{inst['ret']:+.1%}" if inst else "no data",
                             "P&L (€m)": round(inst["pnl"] / 1e6, 2) + 0.0 if inst else np.nan})
         _roll_in = [d for d in _brent_rolls if pd.Timestamp(sc["first"]) <= d <= pd.Timestamp(sc["last"])]
         if _roll_in:

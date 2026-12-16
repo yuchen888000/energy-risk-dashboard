@@ -327,6 +327,12 @@ def is_gas_headline(headline):
                 or (_GAS_WORD.search(headline) and _EUROPE_GEO.search(headline)))
 
 
+# Stories that share a commodity word but are not about the market (16 Dec 2026 audit: a palm-oil company's profit
+# and the OPEC Fund's lending on the Brent list, copper and diesel thefts, a fuel cartel fine).
+_OFF_MARKET = re.compile(r"(?<![A-Za-z])(?:palm oil|olive oil|cooking oil|edible oil|vegetable oil|essential oils?"
+                         r"|OPEC Fund|theft|thefts|thieves|stolen|stealing|cartel fine|smuggl\w*)(?![A-Za-z])", re.I)
+
+
 def drop_reason(headline, keyword_re, gas=False, keep_us=False):
     """Why a headline is not used ("" if it is kept). The same rules for every feed. `keep_us` (WTI) keeps
     US-domestic stories: WTI is a NYMEX contract, so US inventory and production news bears on it."""
@@ -338,6 +344,8 @@ def drop_reason(headline, keyword_re, gas=False, keep_us=False):
         return "US retail fuel prices"
     if is_stock_tip(headline):
         return "share tip or stock story"
+    if _OFF_MARKET.search(headline):
+        return "not about the market (another oil, the OPEC Fund, theft or a fine)"
     if gas:
         if not is_gas_headline(headline):
             return "no explicit natural-gas term"
@@ -493,11 +501,14 @@ else:
                            "gas use splits between power, industry and heating. A country can rank high here and "
                            "still be well protected by storage or diverse suppliers.")
             else:
+                # Shown whole: without it the top of the oil table (Malta) reads as an error (16 Dec 2026 audit:
+                # about 80% of Malta's gross available oil is international maritime bunkers).
+                common.fold_caption("Gross available energy includes fuel sold to ships on international routes "
+                           "(maritime bunkers), so bunkering hubs such as Malta, the Netherlands and Belgium rank "
+                           "high: about 80% of Malta's oil is ship fuel.", fold=False)
                 common.fold_caption("**Not included:** emergency oil stocks (EU Directive 2009/119/EC; net-importing IEA members "
                            "also hold 90 days of net imports), supplier "
-                           "concentration and refinery capacity. Gross available energy includes fuel for "
-                           "international shipping (maritime bunkers), which raises the oil share of bunkering "
-                           "hubs such as Malta, the Netherlands and Belgium.")
+                           "concentration and refinery capacity.")
         else:
             cols = {
                 'Country': ranked['Country'],
@@ -1119,7 +1130,7 @@ _tail_latest = (f"latest {_last_ret:+.2f}%"
                    f" (a roll day: the series switched to the {common._contract_month(_other_roll[0], common.CURVE_ROOTS[commodity['ticker']][0])}"
                    f" contract, which itself moved {_other_roll[1] * 100:+.2f}%)" if _other_roll else "")
                 + (f"; last breach {tail_days.index[-1]:%d %b %Y} ({tail_days.iloc[-1]:.2f}%)" if len(tail_days)
-                   else f"; worst in window {recent_rets.min():.2f}%")
+                   else f"; worst of the last {len(recent_rets)} days {recent_rets.min():.2f}%")
                 + (" (excl. roll days)" if IS_BRENT else ""))
 checks.append(("Large daily loss", _tail_rule, _tail_latest, _tail_now, f"{len(tail_days)} of {len(recent_rets)}"))
 if _last_is_roll:

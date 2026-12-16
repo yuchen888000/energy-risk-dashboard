@@ -568,6 +568,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     ret_1 = (last / float(price.iloc[-2]) - 1) * 100
     _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
     _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
+              else f"{_kind}, {hg_front_delivery(last_day):%b %y} contract ({last_day:%d %b})" if ticker == "HG=F"
               else f"{_kind} ({last_day:%d %b})")
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
@@ -610,9 +611,9 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if note:
         bits.append(note)
     if ticker in SETTLED_ONLY:
-        bits.append(f"Settlement of {last_day:%d %b}, the front-month contract. The page leaves out the price of a "
-                    "session not yet settled, because during US trading Yahoo Finance's series quotes a later "
-                    "contract.")
+        bits.append(f"Settlements only, the latest of {last_day:%d %b}: during US trading Yahoo Finance's series quotes "
+                    "a later contract, and until New York midnight it writes the evening session into the day's row, "
+                    "so a day's row is used once it is final.")
     # The hourly bars are the continuous series', which can move to the next contract before its daily close does
     # (BZ=F on 23 Nov 2026: hourly 86.72 for Feb 27, daily 89.37 for Jan 27). The last trade is shown only when its
     # price is closest to the contract the figures above are.
@@ -1730,8 +1731,22 @@ WATCH = {
     "HO=F": ("16 Dec 2026", "EIA's weekly US distillate stocks (Wednesdays), and Russia's ban on diesel exports, "
                             "which runs to 31 Jan 2027."),
     "HG=F": ("16 Dec 2026", "a US duty on refined copper. The July 2025 tariff proclamation left the President to "
-                            "decide on 15% from 1 Jan 2027; no decision had been published by 1 Dec 2026."),
+                            "decide on 15% from 1 Jan 2027 and 30% from 2028; a September report said the plan had "
+                            "stalled, and no decision had been published by 16 Dec 2026. A duty would lift COMEX "
+                            "against LME, no duty keeps them close."),
 }
+
+
+def hg_front_delivery(day):
+    """Delivery month (first day) of the COMEX copper front contract on `day`: trading ends on the third last business
+    day of the contract month (COMEX rule 111102.E), so the front is the current month's contract up to that day and
+    next month's after it. Yahoo's settled HG=F rows follow it (HGX26 to 25 Nov 2026, HGZ26 from 27 Nov; checked
+    against the single-contract closes)."""
+    d = pd.Timestamp(day).normalize()
+    m = d.to_period('M').to_timestamp()
+    last = np.busday_offset((m + pd.offsets.MonthEnd(0)).date(), 0, roll='backward', busdaycal=NYMEX_BDAYS)
+    expiry = pd.Timestamp(np.busday_offset(last, -2, busdaycal=NYMEX_BDAYS))
+    return m if d <= expiry else (m + pd.DateOffset(months=1))
 
 
 def watch_line(ticker):
@@ -2188,6 +2203,16 @@ def forward_curve(root, n=12, today=None):
                 and 0 <= int(np.busday_count(last_day.date(), first_exp.date())) <= 1):
             df = df.iloc[1:]
     df = df.head(n).reset_index(drop=True)
+    # The latest day on which every contract kept has a close, and each contract's close that day: a spread between
+    # two contracts is taken from one day (16 Dec 2026 audit: Brent front of 16 Dec against a back month of 15 Dec
+    # gave +13.14 $/barrel, +9.85 on one day).
+    df['Common day'], df['Common price'] = pd.NaT, np.nan
+    if len(df):
+        _have = closes[[c for c in df['Contract'] if c in closes]].dropna()
+        if len(_have) and _have.shape[1] == len(df):
+            _cd = _have.index[-1]
+            df['Common day'] = _cd
+            df['Common price'] = [float(_have.at[_cd, c]) for c in df['Contract']]
     df['Last hour'] = _last_hours(list(df['Contract']))
     df['Front since'] = _front_move_since(df)
     return df
@@ -3068,10 +3093,12 @@ def beyond_history_sentence(names, moves, summ):
         w, e = (sm["sum_down"], sm["sum_down_end"]) if fall else (sm["sum_up"], sm["sum_up_end"])
         wf, ef = (sm["down"], sm["down_end"]) if fall else (sm["up"], sm["up_end"])
         word = "fall" if fall else "rise"
-        bit = (f"{k} {r:+.1%} is {'beyond' if k in over else 'within'} its worst 10-day {word} in the data in "
-               f"this measure ({w:+.1%}, ending {e:%d %b %Y})")
-        bit += (f", which was {wf:+.1%} as a price change with a fixed quantity." if ef == e else
-                f". Its worst 10-day price change with a fixed quantity was {wf:+.1%}, ending {ef:%d %b %Y}.")
+        # The same move read as a price change with a fixed quantity, the measure of a futures desk and of the
+        # scenarios above: a loss of the same size needs the same percentage change of the price.
+        fq_beyond = (r < wf) if fall else (r > wf)
+        bit = (f"{k} {r:+.1%} is {'beyond' if k in over else 'within'} its worst 10-day {word} in the data as a sum "
+               f"of daily returns ({w:+.1%}, ending {e:%d %b %Y}), and {'beyond' if fq_beyond else 'within'} it as a "
+               f"price change with a fixed quantity ({wf:+.1%}, ending {ef:%d %b %Y}).")
         bits.append(bit)
     if not bits and not rest:
         return ""
