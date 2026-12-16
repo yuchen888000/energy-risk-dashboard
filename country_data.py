@@ -208,11 +208,15 @@ def available_years(df, mode):
 
 
 def dependency_key(commodity_name):
-    """Country-section mode for a commodity: 'gas', 'oil' or 'carbon'."""
+    """Country-section mode for a commodity: 'gas', 'oil' or 'carbon', or None for copper, which has no country
+    section (Eurostat's energy balances do not cover metals). Diesel is ranked as oil: Eurostat's oil measure
+    (O4000XBIO) covers crude oil and all oil products, gas oil and diesel included."""
     if commodity_name == 'TTF Natural Gas':
         return 'gas'
-    if commodity_name in ('WTI Crude Oil', 'Brent Crude Oil'):
+    if commodity_name in ('WTI Crude Oil', 'Brent Crude Oil', 'Diesel (NY Harbor ULSD)'):
         return 'oil'
+    if commodity_name == 'Copper (COMEX)':
+        return None
     return 'carbon'
 
 

@@ -109,6 +109,7 @@ def build_commodities(carbon):
             # US benchmark terms (Cushing, "US crude", shale) so the list is not the same as Brent's.
             "news_query": '("crude oil" OR "oil price" OR WTI OR "oil market" OR OPEC OR Cushing OR "US crude" OR shale)',
             "news_term": "oil",
+            "keep_us": True,     # a NYMEX contract: US inventory and production stories are kept
         },
         "Brent Crude Oil": {
             "ticker": "BZ=F",
@@ -117,6 +118,21 @@ def build_commodities(carbon):
             "keywords": ['oil', 'crude', 'Brent', 'OPEC', 'petroleum', 'North Sea'] + OIL_BARREL_TERMS,
             "news_query": '(Brent OR "crude oil" OR "oil price" OR "oil market" OR OPEC)',
             "news_term": "oil",
+        },
+        # NYMEX NY Harbor ULSD (HO=F): a US contract in $/gallon, the free daily diesel price on Yahoo Finance. It is
+        # not ICE Low Sulphur Gasoil, the European benchmark, which has no free daily series (checked 16 Dec 2026).
+        "Diesel (NY Harbor ULSD)": {
+            "ticker": "HO=F",
+            "unit": "$/gallon",
+            "color": "darkorange",
+            # "refinery" does not match "refineries" (_word_pattern adds only s or es), so both are listed; "crack
+            # spread", not "crack", which also matches "crack down".
+            "keywords": ['diesel', 'distillate', 'distillates', 'gasoil', 'gas oil', 'heating oil', 'ULSD',
+                         'refinery', 'refineries', 'refining', 'refiner', 'refiners', 'crack spread'],
+            "news_query": '(diesel OR distillate OR gasoil OR "heating oil" OR ULSD) (price OR prices OR futures OR market OR exports OR stocks)',
+            "news_term": "diesel",
+            "keep_us": True,     # a US contract: EIA stocks and New York Harbor stories are kept
+            "events": "oil",
         },
         carbon["name"]: {
             "ticker": carbon["ticker"],
@@ -129,10 +145,35 @@ def build_commodities(carbon):
             "news_query": '("EU ETS" OR "carbon price" OR "carbon market" OR "emissions trading" OR "carbon allowance")',
             "news_term": "carbon",
         },
+        # COMEX copper (HG=F), $/lb. Not LME copper: LME prices may not be shown on a public website without an LME
+        # licence (LME data distribution page, read 16 Dec 2026).
+        "Copper (COMEX)": {
+            "ticker": "HG=F",
+            "unit": "$/lb",
+            "color": "chocolate",
+            # Only "copper": COMEX, LME, smelter and cathode also let gold, aluminium, nickel and battery stories in.
+            "keywords": ['copper'],
+            "news_query": '(copper OR COMEX OR LME) (price OR prices OR tariff OR tariffs OR futures OR market OR stocks)',
+            "news_term": "copper",
+            "keep_us": True,     # US tariff stories move COMEX copper
+            "events": "copper",
+        },
     }
 
 
 DEFAULT_START = dt.date(2020, 1, 1)
+# Diesel and copper are compared with Brent (diesel's daily correlation with Brent since 2017 is about 0.77, with
+# the carbon series about 0.07); the other commodities with carbon, and carbon with TTF.
+BRENT_COMPARED = ("HO=F", "HG=F")
+# Tickers shown from settlements only. During US trading Yahoo's latest HG=F row follows the most active contract
+# (Mar 27 on 16 Dec 2026) while its settled rows follow the front month (Dec 26), so a live row next to a settled one
+# would give a 1-day change between two contracts (+1.84% on 16 Dec against +0.24% and +0.46% for the two contracts).
+# HO=F does the same: its live row follows the next contract (HOG27 on 16 Dec 2026) while every settled row since
+# 2017 follows the front month by the exchange rule (equal to EIA's NYMEX ULSD contract 1 on all 1,819 common days to
+# Apr 2024), so the live row would show a roll that the settlement then undoes.
+SETTLED_ONLY = ("HG=F", "HO=F")
+# Decimals of the header price where two would hide the exchange's tick (HO 0.0001 $/gal, HG 0.0005 $/lb).
+PRICE_DECIMALS = {"HO=F": 4, "HG=F": 4}
 
 
 def berlin_today():
@@ -160,8 +201,10 @@ def context():
         selected_commodity=name,
         commodity=commodity,
         is_carbon=is_carbon,
-        compare_ticker="TTF=F" if is_carbon else carbon["ticker"],
-        compare_label="TTF Natural Gas (€/MWh)" if is_carbon else carbon["label"],
+        compare_ticker=("TTF=F" if is_carbon else "BZ=F" if commodity["ticker"] in BRENT_COMPARED
+                        else carbon["ticker"]),
+        compare_label=("TTF Natural Gas (€/MWh)" if is_carbon else "Brent Crude Oil ($/barrel)"
+                       if commodity["ticker"] in BRENT_COMPARED else carbon["label"]),
         start_date=st.session_state.get("start_date", DEFAULT_START),
         end_date=st.session_state.get("end_date", berlin_today()),
     )
@@ -486,7 +529,8 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if len(price) < 2:
         return
     last_day = price.index[-1]
-    _unit = unit if ticker in CURVE_ROOTS else "USD"
+    _unit = unit if ticker in CURVE_ROOTS or ticker in SETTLED_ONLY else "USD"
+    _dec = PRICE_DECIMALS.get(ticker, 2)
     hc = header_contract(ticker, start, last_day)
     root = CURVE_ROOTS[ticker][0] if ticker in CURVE_ROOTS else None
     # Which contract the figures are, and a note when that is not what Yahoo's continuous series shows:
@@ -522,10 +566,11 @@ def show_price_header(core, ticker, name, unit, end_date, start):
                           f"Yahoo Finance for {last_day:%d %b}.{_ol}")
     last = float(price.iloc[-1])
     ret_1 = (last / float(price.iloc[-2]) - 1) * 100
-    _label = (f"Latest price, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
-              else f"Latest price ({last_day:%d %b})")
+    _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
+    _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
+              else f"{_kind} ({last_day:%d %b})")
     c1, c2, c3 = st.columns(3)
-    c1.metric(_label, f"{last:.2f} {_unit}")
+    c1.metric(_label, f"{last:.{_dec}f} {_unit}")
     c2.metric(f"1-day change (from {price.index[-2]:%d %b})", f"{ret_1:+.2f}%")
     if len(price) >= 6:
         c3.metric(f"5-day change (from {price.index[-6]:%d %b})", f"{(last / float(price.iloc[-6]) - 1) * 100:+.2f}%")
@@ -564,10 +609,15 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     note = last_value_note(ticker, end_date, last_day).strip()
     if note:
         bits.append(note)
+    if ticker in SETTLED_ONLY:
+        bits.append(f"Settlement of {last_day:%d %b}, the front-month contract. The page leaves out the price of a "
+                    "session not yet settled, because during US trading Yahoo Finance's series quotes a later "
+                    "contract.")
     # The hourly bars are the continuous series', which can move to the next contract before its daily close does
     # (BZ=F on 23 Nov 2026: hourly 86.72 for Feb 27, daily 89.37 for Jan 27). The last trade is shown only when its
     # price is closest to the contract the figures above are.
-    _lt = None if (own_used and hc is not None and hc["tracked"] != shown_sym) else last_trade_on(ticker, last_day)
+    _lt = (None if (own_used and hc is not None and hc["tracked"] != shown_sym) or ticker in SETTLED_ONLY
+           else last_trade_on(ticker, last_day))
     if _lt is not None and shown_sym is not None:
         _b = shared_download(ticker, start)
         if last_day in _b.index:
@@ -613,7 +663,19 @@ def _raw_close(ticker, start, end):
     """Daily closes from `start` to `end` (both included), cut from the one shared download."""
     batch = shared_download(ticker, start)
     close = batch[ticker] if ticker in batch else pd.Series(dtype=float)
-    return _slice(close, start, end)
+    return _slice(settled_only(close, ticker), start, end)
+
+
+def settled_only(close, ticker):
+    """`close` without its rows that are not yet a settlement (futures_row_state), for the tickers in SETTLED_ONLY;
+    unchanged for the others. _raw_close and compute_core both call it, so every figure of the page uses the same
+    rows."""
+    if ticker not in SETTLED_ONLY:
+        return close
+    close = close.dropna()
+    while len(close) and futures_row_state(close.index[-1]) != 'close':
+        close = close.iloc[:-1]
+    return close
 
 
 def _stale_mask(close):
@@ -738,7 +800,7 @@ def compute_core(ticker, compare_ticker, start, end):
     """
     today = _download_day()
     batch = _download_batch(ticker, min(pd.Timestamp(start).date(), _DATA_START), today)
-    raw = batch[ticker] if ticker in batch else pd.Series(dtype=float)
+    raw = settled_only(batch[ticker] if ticker in batch else pd.Series(dtype=float), ticker)
     price = _slice(raw, start, end)
     price = price.mask(_stale_mask(price))
     compare = load_close(compare_ticker, start, end)
@@ -1066,8 +1128,14 @@ def _ordinal(x):
 _WAR_START = pd.Timestamp("2026-03-01")
 # Oil's 2020 crash, named in the volatility history from March 2020 (WTI and Brent only).
 _CRASH_START = pd.Timestamp("2020-03-01")
-_OIL_TICKERS = ('CL=F', 'BZ=F')
-_PRICE_TOL = 1e-4   # a settled continuous close and a single-contract close are the same quote
+_OIL_TICKERS = ('CL=F', 'BZ=F', 'HO=F')   # HO=F: -18.1% on 21 Apr 2020, its second largest daily fall since 2017
+# Not an energy price: its volatility is not named after the war, and its history is named by its own shock (copper's
+# highest 30-day volatility since 2017 is 80% annualised on 5 Aug 2025, after the US tariff moves of July 2025).
+_NOT_ENERGY = ('HG=F',)
+# A settled continuous close and a single-contract close are the same quote. Half a tick for HO (tick 0.0001 $/gal),
+# so two HO contracts one tick apart cannot both match.
+_PRICE_TOL = 1e-4
+_PRICE_TOL_ROOT = {"HO": 5e-5}
 # The download's last day can be a live price, and Yahoo updates the continuous row and the contract rows at
 # slightly different moments (on 20 Oct 2026, 00:16 UTC: CL=F 98.09, CLZ26 98.10). On that day the closest
 # contract is taken if it is within 0.05% and every other contract is at least 0.05 percentage points farther.
@@ -1076,7 +1144,9 @@ _LAST_TOL = 5e-4
 # TTF and WTI 1 or 2 (the next month, or the one after once the next has expired), Brent 2 or 3 (two months
 # ahead, three after the December expiry moved before New Year). Only those contracts are compared, so a
 # back-month contract that happens to close at the same price is never taken as the front.
-_FRONT_AHEAD = {"TTF": (1, 2), "CL": (1, 2), "BZ": (2, 3)}
+# NY Harbor ULSD (HO) stops trading on the last business day of the month before delivery, so on any day the front
+# contract delivers next month, and the one after that once Yahoo has moved its series early.
+_FRONT_AHEAD = {"TTF": (1, 2), "CL": (1, 2), "BZ": (2, 3), "HO": (1, 2)}
 
 
 def match_front_contract(batch, ticker, day):
@@ -1105,7 +1175,8 @@ def match_front_contract(batch, ticker, day):
         gaps = sorted((abs(q / cont - 1), s) for s, q in quotes.items())
         ok = gaps and gaps[0][0] < _LAST_TOL and all(g >= gaps[0][0] + _LAST_TOL for g, _ in gaps[1:])
         return gaps[0][1] if ok else None
-    hits = [s for s, q in quotes.items() if abs(q - cont) < _PRICE_TOL]
+    tol = _PRICE_TOL_ROOT.get(root, _PRICE_TOL)
+    hits = [s for s, q in quotes.items() if abs(q - cont) < tol]
     return hits[0] if len(hits) == 1 else None
 
 
@@ -1192,13 +1263,13 @@ def contract_delivery(sym, root):
 
 
 def rule_roll_days(root, days):
-    """For WTI (CL) and Dutch TTF (TTF): the days among `days` that are a front contract's last trading day by the
+    """For WTI (CL), Dutch TTF (TTF) and NY Harbor ULSD (HO): the days among `days` that are a front contract's last trading day by the
     exchange rule (contract_expiry) or the series' next trading day (_SERIES_CALENDARS: NYMEX business days, so a
     UK-only holiday, on which TTF=F has a price, is not skipped), as {day: (delivery month,
     last trading day)}. Yahoo's continuous series switches contract on or near the expiry, so these are the days
     on which a roll is possible when the roll check (window_rolls) cannot match a contract; they are candidates,
     not identified roll days. Brent has its own rule calendar (brent_roll_days). Empty for other roots."""
-    if root not in ("CL", "TTF") or len(days) == 0:
+    if root not in ("CL", "TTF", "HO") or len(days) == 0:
         return {}
     days = pd.DatetimeIndex(days).normalize()
     cal = _SERIES_CALENDARS[root]
@@ -1240,7 +1311,7 @@ def roll_sentence(ticker, rc, window_returns, level_name="the pre-war level"):
                      "Finance, so no adjusted figure is given.")
     if rc['unknown']:
         cand = roll_candidates(root, rc)
-        if root in ("CL", "TTF") and rc['rolls'] and not cand:
+        if root in ("CL", "TTF", "HO") and rc['rolls'] and not cand:
             # The month's roll is identified and no other expiry by the exchange rule falls in these days:
             # state the fact rather than leave an open doubt.
             parts.append(f"For {_day_ranges(rc['unknown'], idx)} the roll check cannot compare the close with the "
@@ -1291,7 +1362,7 @@ def roll_line(ticker, rc):
     bits = [f"{pd.Timestamp(t):%d %b %Y} (to the {_contract_month(m, root)} contract{_early(t, m)}"
             + (", read from the latest price" if futures_row_state(t) != 'close' else "") + ")"
             for t, m, _, _ in rc.get('rolls') or []]
-    cand = roll_candidates(root, rc) if root in ("CL", "TTF") else {}
+    cand = roll_candidates(root, rc) if root in ("CL", "TTF", "HO") else {}
     by_exp = {}
     for d, (m, exp) in sorted(cand.items()):
         by_exp.setdefault(exp, []).append(d)
@@ -1394,14 +1465,16 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
     vol_now = float(core['latest_vol'])
     out = dict(ctx=ctx, tile=fmt_vol(vol_now, 0),
                roll=(roll_sentence(core['ticker'], rc, window_returns,
-                                   "the Oct to Dec 2025 level" if as_of < _STRIKES else "the pre-war level")
+                                   "the Oct to Dec 2025 level" if (as_of < _STRIKES or core['ticker'] in _NOT_ENERGY)
+                                   else "the pre-war level")
                      if with_roll else ""),
                headline=f"{lead}: {vol_now * ANNUAL:.0f}% annualised ({vol_now:.2f}% daily)")
     if ctx is None:
         out.update(headline2="", detail="", ai=out['headline'], prewar_ai="", level_name="the pre-war level",
                    has_multiple=False)
         return out
-    before_strikes = as_of < _STRIKES
+    # Copper's volatility is compared with the same quarter, named by its dates: the war is not its reference.
+    before_strikes = as_of < _STRIKES or core['ticker'] in _NOT_ENERGY
     r = ctx['prewar_ratio']
     out['has_multiple'] = r is not None
     # Before the strikes the page, like the AI input, names the quarter by its dates, not as "pre-war" (a reader of
@@ -1446,16 +1519,21 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
     # For oil the largest 30-day volatility in the history is the 2020 crash (Brent 141% annualised on
     # 21 Apr 2020, WTI higher), not the 2021-22 crisis, so it is named for WTI and Brent.
     events = []
-    if core['ticker'] in _OIL_TICKERS:
+    if core['ticker'] in _NOT_ENERGY:
+        if as_of >= pd.Timestamp("2025-08-01"):
+            events.append("the 2025 US copper tariff shock")
+    elif core['ticker'] in _OIL_TICKERS:
         if as_of >= pd.Timestamp("2021-01-01"):
             events.append("the 2020 crash")
         elif as_of >= _CRASH_START:
             events.append(f"the 2020 crash up to {as_of:%b %Y}")
-    if as_of >= pd.Timestamp("2023-01-01"):
+    if core['ticker'] in _NOT_ENERGY:
+        pass
+    elif as_of >= pd.Timestamp("2023-01-01"):
         events.append("the 2021-22 crisis")
     elif as_of >= pd.Timestamp("2021-01-01"):
         events.append(f"the 2021-22 crisis up to {as_of:%b %Y}")
-    if as_of >= _WAR_START:
+    if as_of >= _WAR_START and core['ticker'] not in _NOT_ENERGY:
         events.append("the 2026 Iran war")
     # Whose figure the percentile ranks: with a past end date the span already names the date; otherwise the
     # latest figure is today's only when it is of today's date.
@@ -1628,6 +1706,40 @@ def london_session_row(day, now=None):
         now = now.tz_localize("UTC")
     ln = now.tz_convert(LONDON)
     return pd.Timestamp(day).normalize() == pd.Timestamp(ln.date()) and ln.hour < 17
+
+
+# ─── Diesel crack spread and dated watch lines (diesel and copper, added 16 Dec 2026) ───
+GALLONS_PER_BARREL = 42   # NYMEX HO: 42,000 gallons per 1,000-barrel contract (CME contract specifications)
+
+
+def crack_spread(ho, bz):
+    """Diesel crack spread in $/barrel: NY Harbor ULSD (HO=F, $/gallon) x 42 minus Brent futures (BZ=F, $/barrel),
+    one barrel against one, on the days both have a close. Both are Yahoo's front-month series, so on a day both
+    switch contract (they mostly expire on the same day, the last business day of a month) the change includes
+    both price gaps."""
+    both = pd.concat([pd.Series(ho, dtype=float).rename('HO'), pd.Series(bz, dtype=float).rename('BZ')],
+                     axis=1, sort=True).dropna()
+    return (both['HO'] * GALLONS_PER_BARREL - both['BZ']).rename('Crack')
+
+
+# One dated line per commodity on what to watch next, with the date it was checked. Sources: EIA Weekly Petroleum
+# Status Report (Wednesdays); Russian government order on the diesel export ban to 31 Jan 2027 (Moscow Times 30 Sep
+# 2026, Enerdata 4 Nov 2026); US refined copper duty: proclamation of 30 Jul 2025 (govinfo DCPD-202500810), no decision
+# reported by 1 Dec 2026 (energynews.pro, 1 Dec 2026).
+WATCH = {
+    "HO=F": ("16 Dec 2026", "EIA's weekly US distillate stocks (Wednesdays), and Russia's ban on diesel exports, "
+                            "which runs to 31 Jan 2027."),
+    "HG=F": ("16 Dec 2026", "a US duty on refined copper. The July 2025 tariff proclamation left the President to "
+                            "decide on 15% from 1 Jan 2027; no decision had been published by 1 Dec 2026."),
+}
+
+
+def watch_line(ticker):
+    """'To watch (checked <date>): ...' for `ticker`, or ''."""
+    if ticker not in WATCH:
+        return ""
+    checked, text = WATCH[ticker]
+    return f"To watch (checked {checked}): {text}"
 
 
 # ─── Cross-commodity returns (correlation matrix, portfolio VaR, positions) ───
@@ -1976,7 +2088,8 @@ def front_month_contract(continuous, day):
 MONTH_CODES = "FGHJKMNQUVXZ"
 # Continuous ticker → (monthly contract root on NYMEX, unit). EU carbon has no monthly
 # contracts on Yahoo Finance: EUA futures are annual December contracts on ICE Endex.
-CURVE_ROOTS = {"CL=F": ("CL", "$/barrel"), "BZ=F": ("BZ", "$/barrel"), "TTF=F": ("TTF", "€/MWh")}
+CURVE_ROOTS = {"CL=F": ("CL", "$/barrel"), "BZ=F": ("BZ", "$/barrel"), "TTF=F": ("TTF", "€/MWh"),
+               "HO=F": ("HO", "$/gallon")}
 CURVE_FRESH_DAYS = 5     # a contract needs a close within this many trading days
 SETTLED_FROM_HOUR = 5    # New York hour from which the day before's row is treated as the settlement
 CURVE_ASYNC_HOURS = 2    # a contract last traded this many hours before the latest one is flagged on the curve
@@ -2195,6 +2308,7 @@ EXPIRY_RULES = {
           "business day",
     "BZ": "Brent: last London business day of the second month before delivery, one business day earlier in "
           "December",
+    "HO": "NY Harbor ULSD: last NYMEX business day of the month before delivery",
 }
 
 # Exchange calendars for the expiry rules (the `holidays` package): London business days are England's bank
@@ -2236,12 +2350,13 @@ for _d in (dt.date(2026, 1, 19), dt.date(2026, 2, 16), dt.date(2026, 5, 25), dt.
 LONDON_BDAYS = np.busdaycalendar(holidays=sorted(_LONDON_HOLIDAYS))
 NYMEX_BDAYS = np.busdaycalendar(holidays=sorted(_NYMEX_HOLIDAYS))
 _LONDON_NYMEX_BDAYS = np.busdaycalendar(holidays=sorted(_LONDON_HOLIDAYS | _NYMEX_HOLIDAYS))
-EXPIRY_CALENDARS = {"CL": NYMEX_BDAYS, "BZ": LONDON_BDAYS, "TTF": _LONDON_NYMEX_BDAYS}
+EXPIRY_CALENDARS = {"CL": NYMEX_BDAYS, "BZ": LONDON_BDAYS, "TTF": _LONDON_NYMEX_BDAYS, "HO": NYMEX_BDAYS}
 # The calendar of the continuous series' own trading days, for the day after an expiry (rule_roll_days):
 # TTF=F follows NYMEX and has prices on UK-only holidays, so its next day is a NYMEX business day.
-_SERIES_CALENDARS = {"CL": NYMEX_BDAYS, "TTF": NYMEX_BDAYS}
+_SERIES_CALENDARS = {"CL": NYMEX_BDAYS, "TTF": NYMEX_BDAYS, "HO": NYMEX_BDAYS}
 # How the pages describe the calendars behind an expiry date, per root.
 _CAL_WORDS = {"CL": "the US holidays on which CME publishes no settlement prices",
+              "HO": "the US holidays on which CME publishes no settlement prices",
               "BZ": "England's bank holidays (London business days)",
               "TTF": "England's bank holidays and the US holidays on which CME publishes no settlement prices"}
 
@@ -2283,6 +2398,10 @@ def contract_expiry(root, delivery):
         if not np.is_busday(day, busdaycal=NYMEX_BDAYS):
             day = np.busday_offset(day, 0, roll='backward', busdaycal=_LONDON_NYMEX_BDAYS)
         return pd.Timestamp(day)
+    if root == "HO":
+        # NYMEX rule 150102.F: trading ends after the last business day of the month preceding the delivery month.
+        last = (d.replace(day=1) - pd.Timedelta(days=1)).date()
+        return pd.Timestamp(np.busday_offset(last, 0, roll='backward', busdaycal=NYMEX_BDAYS))
     if root == "CL":
         d25 = (d - pd.DateOffset(months=1)).replace(day=25).date()
         if np.is_busday(d25, busdaycal=NYMEX_BDAYS):

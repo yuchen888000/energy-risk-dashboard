@@ -42,12 +42,28 @@ FILTER_CASES = [
     ("TTF Natural Gas", "Germany's 5 largest gas stocks sites near 80% full", True, True),
     ("TTF Natural Gas", "Top 5 gas stocks to buy as Europe heads into winter", True, False),
     ("TTF Natural Gas", "5 dividend stocks for a European gas winter", True, False),
+    # Diesel and copper (added 16 Dec 2026): US contracts, so US stories are kept; inventory headlines are not share
+    # tips; "crack down" is not a crack spread.
+    ("Diesel (NY Harbor ULSD)", "US distillate stocks fall to lowest since 2005", False, True),
+    ("Diesel (NY Harbor ULSD)", "New York Harbor diesel futures jump as EIA shows distillate draw", False, True),
+    ("Diesel (NY Harbor ULSD)", "European gasoil stocks fall as Russian exports stay low", False, True),
+    ("Diesel (NY Harbor ULSD)", "Police crack down on fuel theft at depot", False, False),
+    ("Diesel (NY Harbor ULSD)", "Two refineries restart after outages", False, True),
+    ("Copper (COMEX)", "LME copper stocks fall to two-year low", False, True),
+    ("Copper (COMEX)", "Trump exempts refined copper from 50% tariff", False, True),
+    ("Copper (COMEX)", "Copper miners' shares jump as stocks rally", False, False),
+    ("Copper (COMEX)", "Copper stocks rally on Fed cut hopes", False, False),
+    ("Copper (COMEX)", "Gold hits record on COMEX as LME nickel slides", False, False),
+    ("Copper (COMEX)", "Battery maker expands cathode plant in Hungary", False, False),
+    # The metal-warehouse words keep a stock headline only when it is about copper.
+    ("Brent Crude Oil", "Energy stocks rally as Brent climbs and LME nickel hits record tonnes", False, False),
+    ("Diesel (NY Harbor ULSD)", "Russian refining sinks as drone strikes hit plants", False, True),
 ]
 
 
 @pytest.mark.parametrize("name,headline,gas,want", FILTER_CASES)
 def test_headline_filter(name, headline, gas, want):
-    keep_us = _COMS[name]["ticker"] == "CL=F"
+    keep_us = bool(_COMS[name].get("keep_us"))
     assert _filt["is_relevant"](headline, _KW[name], gas=gas, keep_us=keep_us) == want, \
         _filt["drop_reason"](headline, _KW[name], gas, keep_us)
 
@@ -94,7 +110,7 @@ def test_stock_tip(headline, want):
     ("WTI Crude Oil", "Top 10 oil stocks for dividends", False),
 ])
 def test_stock_picks_dropped(name, headline, want):
-    keep_us = _COMS[name]["ticker"] == "CL=F"
+    keep_us = bool(_COMS[name].get("keep_us"))
     gas = _COMS[name]["ticker"] == "TTF=F"
     assert _filt["is_relevant"](headline, _KW[name], gas=gas, keep_us=keep_us) == want
     assert _filt["drop_reason"](headline, _KW[name], gas, keep_us) == "share tip or stock story"
@@ -102,7 +118,7 @@ def test_stock_picks_dropped(name, headline, want):
 
 def test_sports_and_off_topic_headlines_left_out():
     assert not _filt["is_relevant"]("Yankees sign LHP Brent Suter, re-sign LHP Tim Hill", _KW["Brent Crude Oil"])
-    carbon = next(k for k in _KW if k not in ("TTF Natural Gas", "WTI Crude Oil", "Brent Crude Oil"))
+    carbon = next(k for k, v in _COMS.items() if v["ticker"] == "CARB.L")
     assert not _filt["is_relevant"]("Nutrien NextGen Leader award won by carbon innovator Carli Davis", _KW[carbon])
     assert _filt["is_relevant"]("Ten EU countries support ETS2 discussions", _KW[carbon])
     assert _filt["is_relevant"]("EU carbon price falls 6% as auction supply rises", _KW[carbon])

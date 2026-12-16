@@ -57,6 +57,7 @@ with st.sidebar.expander("Methodology: Risk page"):
       simplification: RiskMetrics uses exponentially weighted (EWMA) log returns.
     - **Rolling Correlation**: Pearson correlation of daily returns with the comparison asset over 30 days.
     - **Cross-Commodity Matrix**: 4×4 correlation heatmap (full period vs the last 30 trading days, at least 20 with all four returns).
+      Diesel and copper are not in the book: for them the matrix is left out and the book sections open with a toggle.
     - **Value at Risk (VaR)**: 95% and 99% historical VaR and 97.5% Expected Shortfall
       from the last 250 trading days, with the full-period figures alongside. Quantiles use
       linear interpolation between the two nearest days; ES averages the days at or below
@@ -65,7 +66,7 @@ with st.sidebar.expander("Methodology: Risk page"):
       10 days, and the 10-day holding-period volatility.
     - **Volatility references**: two references that do not roll with the market: the multiple of
       the pre-war level (median 30-day volatility of Oct to Dec 2025, the last full quarter before the war; for an end
-      date before the strikes the page names it by its months) and the percentile among every
+      date before the strikes, and for copper, the page names it by its months) and the percentile among every
       30-day volatility since the start of the data (2017; TTF from Oct 2017; EU Carbon ETC from Sep 2021). No Normal / Elevated /
       Extreme label: there is no industry-standard cut-off for one.
     - **Positions & Limits**: a book of positions in euros. Brent and WTI P&L is converted at each day's
@@ -89,7 +90,7 @@ st.markdown(f"Analysing **{selected_commodity}** vs {compare_label}")
 if ctx.is_carbon:
     common.fold_caption(f"**{CARBON_LABEL}**: every return, volatility and VaR on this page is for this exchange-traded "
                f"product's USD price, not for EUA futures in €/tCO2. {CARBON_NOTE}")
-else:
+elif ctx.compare_ticker == CARBON_TICKER:
     common.fold_caption(f"Carbon benchmark: **{CARBON_LABEL}**. {CARBON_NOTE}", fold=False)
 
 if "TTF=F" in (commodity['ticker'], ctx.compare_ticker):
@@ -101,7 +102,7 @@ if core is None:
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date, start_date)
 if not ctx.is_carbon and not core['has_compare']:
-    common.fold_caption(f"{CARBON_LABEL} has limited coverage over the selected range, "
+    common.fold_caption(f"{compare_label} has limited coverage over the selected range, "
                "widen the date window for a fuller comparison.")
 
 _stale = [(n, a, b) for n, t in ((selected_commodity, commodity['ticker']),
@@ -177,7 +178,9 @@ _kind = ("the last value is a live price, not a settlement" if "latest price" in
 _cmp_kind = ("a live price" if "latest price" in _cmp_value_note else
              "may not yet be the settlement" if "may not yet be the settlement" in _cmp_value_note else
              "may be an intraday London price" if "London session" in _cmp_value_note else "")
-_kinds = [k for k in (_kind, f"for {ctx.compare_label.split(' (')[0]}, {_cmp_kind}" if _cmp_kind else "") if k]
+_kinds = [k for k in (_kind, (f"for {ctx.compare_label.split(' (')[0]}"
+                              + (f", {_last_cmp:%d %b}" if _last_cmp is not None and _last_cmp != _last_px else "")
+                              + f", {_cmp_kind}") if _cmp_kind else "") if k]
 common.fold_caption(f"Data up to {_last_px:%d %b %Y}" + (f" ({'; '.join(_kinds)})" if _kinds else "") + "." + _ttf_late)
 # Roll days stay on the page in one short line (date, the contract switched to, the adjusted 30-day volatility),
 # because the heading points to them; the return breakdown and why the heading is unadjusted are in the details.
@@ -232,6 +235,24 @@ macro_events = {
     "2026-03-02": "Qatar halts LNG; IRGC official: Hormuz closed",
     "2028-01-01": "EU ETS 2 starts (postponed)",
 }
+# Events of the two commodities added on 16 Dec 2026, by group (the commodity's "events" entry). Diesel shows the
+# oil events of the list above and these; copper only its own; the other commodities show the list above as before.
+# Sources: EU oil-products ban, AP and NPR 3 to 5 Feb 2023; Russian diesel export ban, Moscow Times 8 Jul 2026;
+# tanker strikes, US Central Command release of 8 Sep 2026 (S&P Global 9 Sep 2026); the Saudi East-West pipeline,
+# attacked on 10 Sep and shut as a precaution on 11 Sep by the Saudi energy ministry (S&P Global 16 Sep 2026, The
+# National 11 Sep 2026); copper tariff, NBC News and Argus 8 Jul 2025; refined copper exempted, White House
+# fact sheet and proclamation of 30 Jul 2025 (the COMEX fall is in the 31 Jul settlement).
+_OIL_EVENTS = ("2022-02-24", "2022-06-03", "2022-12-05", "2026-02-28", "2026-03-02")
+group_events = {
+    "oil": {**{d: macro_events[d] for d in _OIL_EVENTS},
+            "2023-02-05": "EU ban on Russian oil products applies",
+            "2026-07-08": "Russia bans diesel exports",
+            "2026-09-08": "US strikes Iranian tankers, Saudi pipeline shut 11 Sep"},
+    "copper": {"2025-07-08": "US announces 50% copper tariff",
+               "2025-07-30": "Refined copper left out of US tariff"},
+}
+if commodity.get("events") in group_events:
+    macro_events = dict(sorted(group_events[commodity["events"]].items()))
 
 st.subheader("Price Trends with Key Policy and Market Events")
 fig, ax = plt.subplots(figsize=(14, 5))
@@ -285,14 +306,47 @@ if not _past_end and commodity['ticker'] in common.CURVE_ROOTS and core['rolls']
                    f"{common.contract_expiry(_root, _fd):%d %b %Y}. The {_fd:%b %y} contract is the front month "
                    "on the forward curve below.")
 
+# ─── Section 2a: Diesel crack spread (diesel only) ───
+if commodity['ticker'] == "HO=F":
+    st.subheader("Diesel Crack Spread")
+    _ho_all = common.load_close("HO=F", common._DATA_START, end_date)
+    _bz_all = common.load_close("BZ=F", common._DATA_START, end_date)
+    _crack_all = common.crack_spread(_ho_all, _bz_all)
+    if len(_crack_all) > 250:
+        _cr_day, _cr_now = _crack_all.index[-1], float(_crack_all.iloc[-1])
+        _cr_12m = _crack_all[_crack_all.index > _cr_day - pd.DateOffset(years=1)]
+        _cr_pct = (_crack_all < _cr_now).mean() * 100
+        _cr_rank = ("highest of all days" if _cr_now >= _crack_all.max() else
+                    "lowest of all days" if _cr_now <= _crack_all.min() else
+                    f"{common._ordinal(min(max(_cr_pct, 1), 99))} percentile of all days")
+        _cr_state = common.futures_row_state(_cr_day)
+        _cr_show = _crack_all[(_crack_all.index >= pd.Timestamp(start_date))]
+        fig_cr, ax_cr = plt.subplots(figsize=(14, 3.2))
+        ax_cr.plot(_cr_show.index, _cr_show.values, color=commodity['color'], linewidth=1.2)
+        ax_cr.axhline(0, color='gray', linewidth=0.6)
+        ax_cr.set_ylabel("$/barrel")
+        ax_cr.set_title("NY Harbor diesel minus Brent futures, $/barrel")
+        plt.tight_layout()
+        st.pyplot(fig_cr)
+        st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
+                    + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
+                    + f" · last 12 months {_cr_12m.min():.2f} to {_cr_12m.max():.2f} · "
+                    f"{_cr_rank} since {_crack_all.index[0]:%b %Y}")
+        common.fold_caption("One barrel of NY Harbor ULSD (`HO=F` x 42 gallons) minus one barrel of NYMEX Brent "
+                            "futures (`BZ=F`, not Dated Brent), each at its front month: Brent's usually delivers one "
+                            "month later. A US crack, not the ICE gasoil crack, the European benchmark, and not a "
+                            "refinery margin.")
+
 # ─── Section 2b: Forward Curve ───
-st.subheader(f"Forward Curve: {selected_commodity}")
 _MIN_CONTRACTS = 3
 _MIN_SEASON = 3   # monthly contracts a season needs before its average is shown
+if commodity['ticker'] in common.CURVE_ROOTS or ctx.is_carbon:
+    st.subheader(f"Forward Curve: {selected_commodity}")
 if commodity['ticker'] not in common.CURVE_ROOTS:
-    common.fold_caption("No forward curve for carbon: Yahoo Finance has no free monthly EUA contracts (EUA futures "
-               "trade on ICE Endex, with the December contracts as the benchmark), and the carbon series on this page is an "
-               "exchange-traded product, not a futures strip.")
+    if ctx.is_carbon:
+        common.fold_caption("No forward curve for carbon: Yahoo Finance has no free monthly EUA contracts (EUA futures "
+                   "trade on ICE Endex, with the December contracts as the benchmark), and the carbon series on this page is an "
+                   "exchange-traded product, not a futures strip.")
 else:
     curve_root, curve_unit = common.CURVE_ROOTS[commodity['ticker']]
     curve = common.forward_curve(curve_root)
@@ -307,7 +361,9 @@ else:
         # On a past end date the curve is still today's (Yahoo Finance no longer lists the contracts that traded
         # then), so the tiles would put today's front month next to a header of another date: say it before them
         # and date the tiles.
-        _asof_pfx = f"{last_trade:%d %b %Y}, " if _past_end else ""
+        # Diesel's header shows the last settlement while the curve has the latest prices: the tiles are dated so the
+        # two prices of the same contract are not read as one.
+        _asof_pfx = f"{last_trade:%d %b %Y}, " if (_past_end or commodity['ticker'] in common.SETTLED_ONLY) else ""
         if _past_end:
             st.markdown(f"⚠️ This curve is today's ({last_trade:%d %b %Y}), not as of the end date "
                         f"({end_date:%d %b %Y}). The page draws the curve from the latest prices only.")
@@ -420,7 +476,7 @@ else:
                      if _expiry is not None else None)
             _soon = _left is not None and _left < 3
             fc2.metric(f"{_asof_pfx}Front month ({front['Delivery']:%b %y}" + (f", expires {_expiry:%d %b}" if _soon else "") + ")",
-                       f"{front['Price']:.2f} {curve_unit}",
+                       f"{front['Price']:.{common.PRICE_DECIMALS.get(commodity['ticker'], 2)}f} {curve_unit}",
                        help=(f"Last trading day {_expiry:%d %b %Y} ({common.EXPIRY_RULES[curve_root]}; "
                              f"{common.expiry_cal_note(curve_root)})." if _expiry is not None else None))
             if _soon:
@@ -437,7 +493,8 @@ else:
                           f"{_left} business day{'s' if _left != 1 else ''} to expiry after the {front['Last trade']:%d %b} close.")
                 fc2.caption(f"{_to_go} Close to expiry the front month can be squeezed. {_follows}")
             _mixed = front['Last trade'].normalize() != back['Last trade'].normalize()
-            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b %y})", f"{fb_spread:+.2f} {curve_unit}",
+            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b %y})",
+                       f"{fb_spread:+.{common.PRICE_DECIMALS.get(commodity['ticker'], 2)}f} {curve_unit}",
                        help=(f"Front month price of {front['Last trade']:%d %b}, {back['Delivery']:%b %y} price of "
                              f"{back['Last trade']:%d %b}: the two ends are from different days." if _mixed
                              else _curve_words['hover']))
@@ -519,71 +576,74 @@ common.fold_caption("Gaps in the lines are periods without usable prices (for ex
 
 
 # ─── Section 3b: Cross-Commodity Correlation Matrix ───
-st.subheader("Cross-Commodity Correlation Matrix")
-st.write("How do gas, oil and carbon move relative to each other, over the whole period and recently?")
+# The matrix covers the four commodities of the book; for diesel and copper, which are not in it, it is left out
+# (their relation to Brent is the 30-day correlation above).
+if commodity['ticker'] in common.panel_tickers(CARBON_SHORT, CARBON_TICKER).values():
+    st.subheader("Cross-Commodity Correlation Matrix")
+    st.write("How do gas, oil and carbon move relative to each other, over the whole period and recently?")
 
-_panel = common.returns_panel(start_date, end_date, CARBON_SHORT, CARBON_TICKER)
-if _panel is not None and _panel.dropna().shape[0] > 30:
-    _returns_df = _panel.dropna()
-    corr_full = _returns_df.corr().round(3)
-    # Recent matrix: the same window rule as the 30-day correlation line (common.rolling_corr): the last 30 trading
-    # days of the panel, given only when at least 20 of them have a return in all four series, so the window never
-    # reaches back across a suspension (the carbon ETC in 2020-21) to fill itself up.
-    _recent_rows = _panel.dropna(how='all').tail(common.VOL_DAYS)
-    _recent_df = _recent_rows.dropna()
-    corr_30d = _recent_df.corr().round(3) if len(_recent_df) >= common.VOL_MIN else None
-else:
-    corr_full, corr_30d = None, None
-
-
-def _heatmap(corr, title):
-    fig_h, ax_h = plt.subplots(figsize=(5, 5))
-    im = ax_h.imshow(corr, cmap='RdBu', vmin=-1, vmax=1)
-    ax_h.set_xticks(range(len(corr.columns)))
-    ax_h.set_yticks(range(len(corr.columns)))
-    ax_h.set_xticklabels(corr.columns, fontsize=9, rotation=45, ha='right')
-    ax_h.set_yticklabels(corr.columns, fontsize=9)
-    for i in range(len(corr)):
-        for j in range(len(corr)):
-            ax_h.text(j, i, f"{corr.iloc[i, j]:.2f}", ha='center', va='center', fontsize=10,
-                      fontweight='bold', color='white' if abs(corr.iloc[i, j]) > 0.5 else 'black')
-    plt.colorbar(im, ax=ax_h, shrink=0.8)
-    ax_h.set_title(title, fontsize=10)
-    fig_h.subplots_adjust(bottom=0.22)
-    plt.tight_layout()
-    return fig_h
+    _panel = common.returns_panel(start_date, end_date, CARBON_SHORT, CARBON_TICKER)
+    if _panel is not None and _panel.dropna().shape[0] > 30:
+        _returns_df = _panel.dropna()
+        corr_full = _returns_df.corr().round(3)
+        # Recent matrix: the same window rule as the 30-day correlation line (common.rolling_corr): the last 30 trading
+        # days of the panel, given only when at least 20 of them have a return in all four series, so the window never
+        # reaches back across a suspension (the carbon ETC in 2020-21) to fill itself up.
+        _recent_rows = _panel.dropna(how='all').tail(common.VOL_DAYS)
+        _recent_df = _recent_rows.dropna()
+        corr_30d = _recent_df.corr().round(3) if len(_recent_df) >= common.VOL_MIN else None
+    else:
+        corr_full, corr_30d = None, None
 
 
-if corr_full is not None:
-    cm1, cm2 = st.columns(2)
-    _full_range = f"{_returns_df.index.min():%d %b %Y} to {_returns_df.index.max():%d %b %Y}"
-    _win_range = f"{_recent_rows.index.min():%d %b %Y} to {_recent_rows.index.max():%d %b %Y}"
-    with cm1:
-        st.write(f"**Full period: {_full_range}** ({len(_returns_df):,} common days)")
-        st.pyplot(_heatmap(corr_full, f"Full period, {_full_range}"))
-    with cm2:
-        st.write(f"**Last {common.VOL_DAYS} trading days: {_win_range}** ({len(_recent_df)} with a return in all "
-                 "four series)")
-        if corr_30d is not None:
-            st.pyplot(_heatmap(corr_30d, f"Last {common.VOL_DAYS} trading days, {_win_range}"))
-        else:
-            common.fold_caption(f"No recent matrix: only {len(_recent_df)} of the last {common.VOL_DAYS} trading days have a "
-                       f"return in all four series, and at least {common.VOL_MIN} are needed (the same thresholds as the "
-                       f"30-day correlation line: {common.VOL_DAYS} days, at least {common.VOL_MIN}), so the window does not reach back across a gap such as the "
-                       "EU Carbon ETC's stale prices.")
+    def _heatmap(corr, title):
+        fig_h, ax_h = plt.subplots(figsize=(5, 5))
+        im = ax_h.imshow(corr, cmap='RdBu', vmin=-1, vmax=1)
+        ax_h.set_xticks(range(len(corr.columns)))
+        ax_h.set_yticks(range(len(corr.columns)))
+        ax_h.set_xticklabels(corr.columns, fontsize=9, rotation=45, ha='right')
+        ax_h.set_yticklabels(corr.columns, fontsize=9)
+        for i in range(len(corr)):
+            for j in range(len(corr)):
+                ax_h.text(j, i, f"{corr.iloc[i, j]:.2f}", ha='center', va='center', fontsize=10,
+                          fontweight='bold', color='white' if abs(corr.iloc[i, j]) > 0.5 else 'black')
+        plt.colorbar(im, ax=ax_h, shrink=0.8)
+        ax_h.set_title(title, fontsize=10)
+        fig_h.subplots_adjust(bottom=0.22)
+        plt.tight_layout()
+        return fig_h
 
-    common.fold_caption("Blue = positive correlation (move together). Red = negative (move inversely). Whether a "
-               "correlation adds risk depends on the positions: for two longs (or two shorts) a negative correlation "
-               "lowers risk, for a long against a short it raises risk.")
-    _folded("How the matrix is built",
-               "Only days on which all four series have a return are used; the recent matrix uses the last 30 "
-               "trading days on which any of the four has a return, and needs at least 20 of them with all four. Compare full "
-               "period with the last 30 days to see whether relationships have shifted. The series do not close at the same "
-               "time (TTF and EU Carbon ETC on European hours, Brent and WTI in the New York afternoon), so "
-               "news after the European close reaches oil the same day and gas and carbon the next day, "
-               "which lowers same-day correlations between the two groups.")
-else:
-    st.info("Not enough data to compute cross-commodity correlations.")
+
+    if corr_full is not None:
+        cm1, cm2 = st.columns(2)
+        _full_range = f"{_returns_df.index.min():%d %b %Y} to {_returns_df.index.max():%d %b %Y}"
+        _win_range = f"{_recent_rows.index.min():%d %b %Y} to {_recent_rows.index.max():%d %b %Y}"
+        with cm1:
+            st.write(f"**Full period: {_full_range}** ({len(_returns_df):,} common days)")
+            st.pyplot(_heatmap(corr_full, f"Full period, {_full_range}"))
+        with cm2:
+            st.write(f"**Last {common.VOL_DAYS} trading days: {_win_range}** ({len(_recent_df)} with a return in all "
+                     "four series)")
+            if corr_30d is not None:
+                st.pyplot(_heatmap(corr_30d, f"Last {common.VOL_DAYS} trading days, {_win_range}"))
+            else:
+                common.fold_caption(f"No recent matrix: only {len(_recent_df)} of the last {common.VOL_DAYS} trading days have a "
+                           f"return in all four series, and at least {common.VOL_MIN} are needed (the same thresholds as the "
+                           f"30-day correlation line: {common.VOL_DAYS} days, at least {common.VOL_MIN}), so the window does not reach back across a gap such as the "
+                           "EU Carbon ETC's stale prices.")
+
+        common.fold_caption("Blue = positive correlation (move together). Red = negative (move inversely). Whether a "
+                   "correlation adds risk depends on the positions: for two longs (or two shorts) a negative correlation "
+                   "lowers risk, for a long against a short it raises risk.")
+        _folded("How the matrix is built",
+                   "Only days on which all four series have a return are used; the recent matrix uses the last 30 "
+                   "trading days on which any of the four has a return, and needs at least 20 of them with all four. Compare full "
+                   "period with the last 30 days to see whether relationships have shifted. The series do not close at the same "
+                   "time (TTF and EU Carbon ETC on European hours, Brent and WTI in the New York afternoon), so "
+                   "news after the European close reaches oil the same day and gas and carbon the next day, "
+                   "which lowers same-day correlations between the two groups.")
+    else:
+        st.info("Not enough data to compute cross-commodity correlations.")
 
 
 # ─── Section 4: Value at Risk ───
@@ -656,6 +716,19 @@ if commodity['ticker'] == "BZ=F":
                    "day after an ICE Brent contract's last trading day: normally the first trading day of the "
                    "month, the last trading day of December for the February contract; or the day the roll check "
                    "found the switch).")
+if commodity['ticker'] == "HO=F":
+    # HO=F moves to the next contract on the first trading day after the front contract's last trading day (Yahoo's
+    # HO=F equalled EIA's NYMEX ULSD contract 1 on all 1,819 common days from 2017 to Apr 2024), so that day's return
+    # includes the gap between two contracts (1 Nov 2022: HO=F -13.6%, the December contract itself -1.4%).
+    _ho_rolls = {d for d, (_m, _exp) in common.rule_roll_days("HO", _recent_ret.index).items()
+                 if d > _exp.normalize()}
+    if _worst_recent_day.normalize() in _ho_rolls:
+        _ex_roll = _recent_ret[~_recent_ret.index.normalize().isin(list(_ho_rolls))]
+        common.fold_caption(f"⚠️ {_worst_recent_day:%d %b %Y}, the worst day, is the first trading day after a NY "
+                   "Harbor ULSD contract's last trading day, when the continuous series moves to the next contract: "
+                   "part of the move can be the price gap between the two contracts. Roll days stay in the VaR; "
+                   f"without them the worst day was {_ex_roll.min() * 100:.2f}% on {_ex_roll.idxmin():%d %b %Y}.",
+                   fold=False)
 if commodity['ticker'] == "TTF=F":
     _ttf_exp = common.ttf_expiry_days(df_analysis['Price'].dropna().index)
     _flag = [d for d in (_worst_recent_day, _worst_full_day) if d in _ttf_exp]
@@ -795,7 +868,10 @@ if garch is not None:
         if commodity['ticker'] in common._OIL_TICKERS and _fit_from <= pd.Timestamp("2020-03-31") \
                 and _fit_to >= pd.Timestamp("2020-04-30"):
             _ev.append("the 2020 crash")
-        if _fit_from <= pd.Timestamp("2022-06-30") and _fit_to >= pd.Timestamp("2022-12-31"):
+        if commodity['ticker'] in common._NOT_ENERGY:
+            if _fit_from <= pd.Timestamp("2025-07-31") and _fit_to >= pd.Timestamp("2025-08-31"):
+                _ev.append("the 2025 US copper tariff shock (-22% on 31 Jul 2025)")
+        elif _fit_from <= pd.Timestamp("2022-06-30") and _fit_to >= pd.Timestamp("2022-12-31"):
             _ev.append("the 2021-22 crisis")
         _crisis = (", which includes " + " and ".join(_ev)) if _ev else ""
         common.fold_caption(f"{_jump}The forecast {'rises' if _up else 'falls'} from {common.fmt_vol(current_cond_vol)} to "
@@ -907,6 +983,17 @@ _CARBON_PROXY_TXT = (f"{CARBON_SHORT} ({CARBON_TICKER}) is a proxy fund, not EU 
 _CARBON_START_TXT = "EU Carbon ETC has none before 2 Sep 2021" if CARBON_OK else f"{CARBON_SHORT} is a proxy fund"
 _BOOK_TICKERS = common.book_panel_tickers(CARBON_SHORT, CARBON_TICKER)
 _KINDS = {k: common.quote_kind(t) for k, t in _BOOK_TICKERS.items()}
+
+# What to watch next, dated: the last line of the commodity's own sections, before the book.
+if common.watch_line(commodity['ticker']):
+    common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
+
+# The book holds TTF, WTI, Brent and carbon. For a commodity outside it the book sections answer a different question,
+# so they are shown on request; they are the last sections of the page, so the page stops here otherwise.
+if commodity['ticker'] not in common.panel_tickers(CARBON_SHORT, CARBON_TICKER).values():
+    if not st.toggle(f"Show the book of positions ({', '.join(_BOOK_TICKERS)}). {selected_commodity} is not in it.",
+                     value=False, key="show_book"):
+        st.stop()
 
 st.subheader("Positions & Limits")
 st.write("Risk of a book of positions in euros: VaR, Expected Shortfall, limit usage, a VaR backtest and stress "
