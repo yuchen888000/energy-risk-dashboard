@@ -811,7 +811,7 @@ def _exception_cluster(bt, col):
     if best * 2 < len(exc):
         return ""
     end = min(start + 2, months.max())
-    return f" ({best} of them in {start:%b} to {end:%b %Y})"
+    return f" ({best} of them in {start.strftime('%b')} to {end.strftime('%b %Y')})"
 
 
 def _backtest_rows(bt, n):

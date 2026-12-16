@@ -169,3 +169,15 @@ def test_ho_contracts_one_tick_apart_match_only_one():
 def test_hg_front_delivery(day, front):
     # COMEX 111102.E: third last business day of the contract month (Thanksgiving 26 Nov 2026 is a CME holiday).
     assert common.hg_front_delivery(pd.Timestamp(day)) == pd.Timestamp(front)
+
+
+def test_exception_cluster_text():
+    src = (ROOT / "views" / "risk.py").read_text(encoding="utf-8")
+    block = src[src.index("def _exception_cluster"):src.index("def _backtest_rows")]
+    ns = {"pd": pd}
+    exec(block, ns)
+    idx = pd.bdate_range("2026-01-01", "2026-12-15")
+    bt = pd.DataFrame({"Exc95": False}, index=idx)
+    for d in ["2026-02-10", "2026-03-02", "2026-03-05", "2026-03-20", "2026-04-07", "2026-09-01"]:
+        bt.loc[d, "Exc95"] = True
+    assert ns["_exception_cluster"](bt, "Exc95") == " (5 of them in Feb to Apr 2026)"
