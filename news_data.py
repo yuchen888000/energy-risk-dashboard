@@ -25,7 +25,7 @@ GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_CAP = 250            # the API returns at most this many articles per query (MAXRECORDS)
 MIN_GAP_S = 5.5            # GDELT: "Please limit requests to one every 5 seconds"
 RETRY_WAITS_S = (6.0,)   # wait before a second try after HTTP 429 (one retry: three tries of 30 s kept the Market page waiting two minutes, 16 Dec 2026)
-TIMEOUT_S = 12
+TIMEOUT_S = 20
 
 _lock = threading.Lock()
 _last_call = [0.0]

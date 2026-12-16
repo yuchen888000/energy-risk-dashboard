@@ -443,11 +443,13 @@ _last30 = last_year[last_year.index > last_year.index[-1] - pd.Timedelta(days=30
 _cheap_30 = (_last30["Power peak"] < _last30["Power base"]).mean() if len(_last30) else np.nan
 # The share is seasonal (16 Dec 2026 audit: 91% to 100% of days from April to September, 0% in December and January),
 # so the last 30 days are given next to the 12 months.
-common.fold_caption(f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
-           "below baseload: solar output pushes prices down around midday, so the 08:00 to 20:00 block "
+common.fold_caption((f"In the last 30 days the peak block averaged below baseload on {_cheap_30:.0%} of delivery "
+                     f"business days, in the {period_label} on {_cheap_peak:.0%}: " if pd.notna(_cheap_30) else
+                     f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
+                     "below baseload: ")
+           + "solar output pushes prices down around midday from spring to autumn, so the 08:00 to 20:00 block "
            "is not always the expensive part of the day. That is why the flexible plant below can earn "
-           "money when the peak spread is negative."
-           + (f" It is a summer pattern: in the last 30 days the share was {_cheap_30:.0%}." if pd.notna(_cheap_30) else ""))
+           "money when the peak spread is negative.", fold=False)
 
 # ─── Chart 2: decomposition ───
 st.subheader("What Drives the Spread")
@@ -468,11 +470,10 @@ st.pyplot(fig2)
 # lignite 15.2%, hard coal 6.6%, fossil gas 13.3%, oil 0.6%. No free daily coal price may be shown publicly (Yahoo's
 # API2 future MTF=F has no price after 26 Dec 2025; ICE API2 needs an Argus/McCloskey licence), so there is no clean
 # dark spread here.
-common.fold_caption("Coal is not on this page: no free daily coal price may be shown publicly, so there is no clean "
-                    "dark spread. Coal still matters for the price: in 2026 to 16 Dec, lignite made about 15% and "
-                    "hard coal about 7% of Germany's public net generation, gas about 13% (Energy-Charts). In hours "
-                    "when a coal plant sets the price, the gas spread is not the margin of the plant setting it. Oil "
-                    "plants made under 1% and do not move the price.")
+common.fold_caption("Coal: in 2026 to 16 Dec, lignite made about 15% and hard coal about 7% of Germany's public net "
+                    "generation, gas about 13%, oil under 1% (Energy-Charts). In hours when a coal plant sets the "
+                    "price, the gas spread is not the margin of the plant setting it. There is no clean dark spread "
+                    "here: no free daily coal price may be shown publicly.", fold=False)
 
 # ─── What a flexible plant earns, and what gas plants actually captured ───
 st.subheader("What a Flexible Plant Earns")
@@ -661,10 +662,11 @@ r3.metric(f"1-in-20 day-on-day fall in the {PLANT_MW} MW flexible plant's daily 
 # peak about 787 €/MWh, and the falls after it).
 _last30_chg = df["dCSS"].dropna().tail(30)
 if len(_last30_chg) and css_vol_now > css_fall95:
-    _big = _last30_chg.abs().idxmax()
-    common.fold_caption(f"The 30-day volatility is above the 1-in-20 fall because the last 30 changes include "
-                        f"{_big:%d %b %Y} ({_last30_chg[_big]:+.2f} €/MWh in the peak spread); the 1-in-20 fall is "
-                        f"the 5th percentile of {len(recent)} changes and moves little with a few days.", fold=False)
+    _big = _last30_chg.abs().sort_values(ascending=False).head(4).sort_index()
+    common.fold_caption("The 30-day volatility is above the 1-in-20 fall because the last 30 changes include a few very "
+                        "large ones: " + ", ".join(f"{d:%d %b} {v:+.0f}" for d, v in _last30_chg[_big.index].items())
+                        + f" €/MWh in the peak spread. The 1-in-20 fall is the 5th percentile of {len(recent)} changes "
+                        "and moves little with a few days.", fold=False)
 if len(_full) >= 2 * _LOOKBACK:
     _bt_css, _bt_n = _fall_backtest(_full["dCSS"].dropna())
     _bt_flex, _bt_nf = _fall_backtest(_full["dFlex"].dropna())

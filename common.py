@@ -163,10 +163,8 @@ def build_commodities(carbon):
 
 DEFAULT_START = dt.date(2020, 1, 1)
 # Diesel and copper are compared with Brent (diesel's daily correlation with Brent since 2017 is about 0.77, with
-# the carbon series about 0.07); the other commodities with carbon, and carbon with TTF.
-BRENT_COMPARED = ("HO=F", "HG=F")
-# The oil benchmarks are compared with each other (16 Dec 2026 audit: Brent's daily correlation with the carbon series
-# is about 0.02, with WTI about 0.94), the two added commodities with Brent.
+# the carbon series about 0.07). The oil benchmarks are compared with each other (16 Dec 2026 audit: Brent's daily correlation with the carbon series
+# is about 0.02, with WTI about 0.94). TTF is compared with carbon, carbon with TTF.
 OIL_COMPARE = {"HO=F": ("BZ=F", "Brent Crude Oil ($/barrel)"), "HG=F": ("BZ=F", "Brent Crude Oil ($/barrel)"),
                "BZ=F": ("CL=F", "WTI Crude Oil ($/barrel)"), "CL=F": ("BZ=F", "Brent Crude Oil ($/barrel)")}
 # Tickers shown from settlements only. During US trading Yahoo's latest HG=F row follows the most active contract
@@ -2213,7 +2211,7 @@ def forward_curve(root, n=12, today=None):
     df['Common day'], df['Common price'] = pd.NaT, np.nan
     if len(df):
         _have = closes[[c for c in df['Contract'] if c in closes]].dropna()
-        if len(_have) and _have.shape[1] == len(df):
+        if len(_have) and _have.shape[1] == len(df) and _have.index[-1] >= cutoff:
             _cd = _have.index[-1]
             df['Common day'] = _cd
             df['Common price'] = [float(_have.at[_cd, c]) for c in df['Contract']]

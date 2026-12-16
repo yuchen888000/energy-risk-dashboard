@@ -67,6 +67,8 @@ with st.sidebar.expander("Methodology: Market page"):
       (natural gas, LNG, TTF, gas storage, gas supply, Gazprom, Equinor and similar) or "gas"
       with a European place name, and on the TTF list a European place or a European gas name
       (TTF, NBP, Gazprom, Equinor, Nord Stream, Groningen) in the headline itself. Dropped: US retail fuel stories ("gas prices" at the pump),
+      other oils (palm, olive, cooking oil) and the OPEC Fund, thefts and cartels unless the headline is about
+      crude, exports or an exchange,
       share tips ("stocks to watch", "investors should", shares rising or falling, and "stocks"
       with a signal such as "stocks for", "dividend", "to buy" or "top 5 ... stocks" unless a
       storage word such as storage, inventories, injection or full is there too), pages that
@@ -330,7 +332,12 @@ def is_gas_headline(headline):
 # Stories that share a commodity word but are not about the market (16 Dec 2026 audit: a palm-oil company's profit
 # and the OPEC Fund's lending on the Brent list, copper and diesel thefts, a fuel cartel fine).
 _OFF_MARKET = re.compile(r"(?<![A-Za-z])(?:palm oil|olive oil|cooking oil|edible oil|vegetable oil|essential oils?"
-                         r"|OPEC Fund|theft|thefts|thieves|stolen|stealing|cartel fine|smuggl\w*)(?![A-Za-z])", re.I)
+                         r"|OPEC Fund)(?![A-Za-z])", re.I)
+_CRIME = re.compile(r"(?<![A-Za-z])(?:theft|thefts|thieves|stolen|stealing|cartel|smuggl\w*)(?![A-Za-z])", re.I)
+# A theft or smuggling story is market news when it is about crude or an exchange (Nigerian crude theft, Iranian fuel
+# smuggling, metal stolen from an LME warehouse), so those are kept.
+_MARKET_WORD = re.compile(r"(?<![A-Za-z])(?:crude|barrels?|bpd|exports?|LME|COMEX|warehouses?|supply|output)(?![A-Za-z])",
+                          re.I)
 
 
 def drop_reason(headline, keyword_re, gas=False, keep_us=False):
@@ -344,8 +351,8 @@ def drop_reason(headline, keyword_re, gas=False, keep_us=False):
         return "US retail fuel prices"
     if is_stock_tip(headline):
         return "share tip or stock story"
-    if _OFF_MARKET.search(headline):
-        return "not about the market (another oil, the OPEC Fund, theft or a fine)"
+    if _OFF_MARKET.search(headline) or (_CRIME.search(headline) and not _MARKET_WORD.search(headline)):
+        return "not about the market (another oil, the OPEC Fund, a theft or a cartel)"
     if gas:
         if not is_gas_headline(headline):
             return "no explicit natural-gas term"

@@ -66,7 +66,8 @@ def test_new_commodities_and_comparison():
             assert k in v
     assert d["keep_us"] and c["keep_us"] and _COMS["WTI Crude Oil"]["keep_us"]
     assert not _COMS["Brent Crude Oil"].get("keep_us") and not _COMS["TTF Natural Gas"].get("keep_us")
-    assert set(common.BRENT_COMPARED) == {"HO=F", "HG=F"}
+    assert {t: v[0] for t, v in common.OIL_COMPARE.items()} == {"HO=F": "BZ=F", "HG=F": "BZ=F", "BZ=F": "CL=F",
+                                                                "CL=F": "BZ=F"}
 
 
 def test_book_still_four_commodities():
@@ -133,10 +134,10 @@ def test_event_groups_on_the_risk_page():
         if name == "Copper (COMEX)":
             assert set(ev) == {"2025-07-08", "2025-07-30", "2026-09-10"}
         elif name == "Diesel (NY Harbor ULSD)":
-            assert "2023-02-05" in ev and "2021-07-14" not in ev and "2024-01-01" not in ev
+            assert "2023-02-05" in ev and "2026-04-08" in ev and "2021-07-14" not in ev and "2024-01-01" not in ev
             assert list(ev) == sorted(ev)
         else:
-            assert "2025-07-30" not in ev and "2023-02-05" not in ev and "2021-07-14" in ev
+            assert "2025-07-30" not in ev and "2023-02-05" not in ev and "2021-07-14" in ev and "2026-04-08" in ev
 
 
 def test_compute_core_uses_settled_rows_only(monkeypatch):
@@ -180,4 +181,14 @@ def test_exception_cluster_text():
     bt = pd.DataFrame({"Exc95": False}, index=idx)
     for d in ["2026-02-10", "2026-03-02", "2026-03-05", "2026-03-20", "2026-04-07", "2026-09-01"]:
         bt.loc[d, "Exc95"] = True
-    assert ns["_exception_cluster"](bt, "Exc95") == " (5 of them in Feb to Apr 2026)"
+    assert ns["_exception_cluster"](bt, "Exc95") == " (5 of the 6 exceptions in Feb to Apr 2026)"
+    # Across a year end both years are named; an edge month without exceptions is not.
+    bt2 = pd.DataFrame({"Exc95": False}, index=pd.bdate_range("2025-10-01", "2026-06-30"))
+    for d in ["2025-12-10", "2025-12-11", "2026-01-05", "2026-01-20", "2026-05-01"]:
+        bt2.loc[d, "Exc95"] = True
+    assert ns["_exception_cluster"](bt2, "Exc95") == " (4 of the 5 exceptions in Dec 2025 to Jan 2026)"
+    # Fewer than half in any three months: nothing.
+    bt3 = pd.DataFrame({"Exc95": False}, index=pd.bdate_range("2026-01-01", "2026-12-15"))
+    for d in ["2026-01-05", "2026-04-06", "2026-07-06", "2026-10-05"]:
+        bt3.loc[d, "Exc95"] = True
+    assert ns["_exception_cluster"](bt3, "Exc95") == ""

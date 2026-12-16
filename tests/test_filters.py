@@ -56,6 +56,10 @@ FILTER_CASES = [
     ("Brent Crude Oil", "OPEC Fund approves new loans for Africa", False, False),
     ("Copper (COMEX)", "Police arrest three over copper cable theft", False, False),
     ("Diesel (NY Harbor ULSD)", "Diesel thieves target farm tanks", False, False),
+    ("Diesel (NY Harbor ULSD)", "Japan fines oil firms over diesel price cartel", False, False),
+    # Kept: theft or smuggling as market news.
+    ("Brent Crude Oil", "Nigeria loses 100,000 barrels a day of crude to theft", False, True),
+    ("Diesel (NY Harbor ULSD)", "Iran fuel smuggling cuts diesel exports", False, True),
     ("Copper (COMEX)", "Copper stocks rally on Fed cut hopes", False, False),
     ("Copper (COMEX)", "Gold hits record on COMEX as LME nickel slides", False, False),
     ("Copper (COMEX)", "Battery maker expands cathode plant in Hungary", False, False),

@@ -235,7 +235,7 @@ macro_events = {
     "2026-03-02": "Qatar halts LNG; IRGC official: Hormuz closed",
     # The two-week US-Iran ceasefire announced on the evening of 7 Apr 2026 (Washington): oil's largest daily fall of
     # 2026 came in the 8 Apr settlement (WTI -16.4%, Argus and Bloomberg Law, 8 Apr 2026).
-    "2026-04-08": "US-Iran ceasefire announced",
+    "2026-04-08": "US-Iran ceasefire (announced 7 Apr)",
     "2028-01-01": "EU ETS 2 starts (postponed)",
 }
 # Events of the two commodities added on 16 Dec 2026, by group (the commodity's "events" entry). Diesel shows the
@@ -255,7 +255,7 @@ group_events = {
                "2025-07-30": "Refined copper left out of US tariff",
                # Reuters via AJOT, 10 Sep 2026: the White House plan for a refined copper duty had stalled; COMEX
                # copper fell 4.95% that day from its record settlement of 9 Sep.
-               "2026-09-10": "Report: US refined copper duty stalls"},
+               "2026-09-10": "Report: US refined copper duty plan stalls"},
 }
 if commodity.get("events") in group_events:
     macro_events = dict(sorted(group_events[commodity["events"]].items()))
@@ -271,9 +271,16 @@ _px_line = common.break_gaps(_px_all if len(_px_all) >= len(df_analysis['Price']
 _cmp_line = common.break_gaps(common.load_close(ctx.compare_ticker, start_date, end_date))
 ax.plot(_px_line.index, _px_line, color=commodity['color'],
         label=f'{selected_commodity} ({commodity["unit"]})', linewidth=1.5)
-ax2 = ax.twinx()
+# Two series in the same unit (Brent and WTI, $/barrel) share one axis, so their levels can be compared; otherwise the
+# comparison gets its own axis.
+_same_unit = f"({commodity['unit']})" in compare_label
+ax2 = ax if _same_unit else ax.twinx()
 ax2.plot(_cmp_line.index, _cmp_line, color='gray',
          label=compare_label, linewidth=1.2, alpha=0.6)
+if not _same_unit:
+    # The price line and the event labels stay above the comparison line.
+    ax.set_zorder(ax2.get_zorder() + 1)
+    ax.patch.set_visible(False)
 
 _prev_event, _flip, _low = None, False, False
 _y0, _y1 = ax.get_ylim()
@@ -291,10 +298,14 @@ for date_str, label in macro_events.items():
         _prev_event = event_date
 
 ax.set_ylabel(f'{selected_commodity} ({commodity["unit"]})', color=commodity['color'])
-ax2.set_ylabel(compare_label, color='gray')
-lines1, labels1 = ax.get_legend_handles_labels()
-lines2, labels2 = ax2.get_legend_handles_labels()
-ax.legend(lines1 + lines2, labels1 + labels2, loc='upper left', fontsize=8)
+if _same_unit:
+    ax.set_ylabel(commodity["unit"])
+    ax.legend(loc='upper left', fontsize=8)
+else:
+    ax2.set_ylabel(compare_label, color='gray')
+    lines1, labels1 = ax.get_legend_handles_labels()
+    lines2, labels2 = ax2.get_legend_handles_labels()
+    ax.legend(lines1 + lines2, labels1 + labels2, loc='upper left', fontsize=8)
 ax.set_title(f'{selected_commodity} vs {compare_label}')
 plt.tight_layout()
 st.pyplot(fig)
@@ -369,7 +380,7 @@ else:
         # and date the tiles.
         # Diesel's header shows the last settlement while the curve has the latest prices: the tiles are dated so the
         # two prices of the same contract are not read as one.
-        _asof_pfx = (f"{last_trade:%d %b %Y}, not yet settled, "
+        _asof_pfx = (f"{last_trade:%d %b %Y} latest price, not the settlement, "
                      if (commodity['ticker'] in common.SETTLED_ONLY and not _past_end
                          and common.futures_row_state(last_trade) != 'close')
                      else f"{last_trade:%d %b %Y}, " if (_past_end or commodity['ticker'] in common.SETTLED_ONLY)
@@ -553,7 +564,7 @@ else:
                                       **{'Last trade': curve['Last trade'].dt.strftime('%Y-%m-%d'),
                                          'Last hour': curve['Last hour'].map(
                                              lambda t: f"{t:%d %b %H:%M}" if pd.notna(t) else "n/a")})
-                         .drop(columns=['Front since']).rename(columns={'Last hour': 'Last hour traded (Berlin)'})
+                         .drop(columns=['Front since', 'Common day', 'Common price'], errors='ignore').rename(columns={'Last hour': 'Last hour traded (Berlin)'})
                          .rename(columns={'Price': f'Price ({curve_unit})'}),
                          width="stretch", hide_index=True)
         _folded("How the curve is built",
@@ -589,7 +600,7 @@ with vcol2:
     ax_c.set_title(f'{selected_commodity} vs {compare_label}: 30-day rolling correlation', fontsize=9)
     plt.tight_layout()
     st.pyplot(fig_c)
-common.fold_caption("Gaps in the lines are periods without usable prices (for example the stale carbon quote), "
+common.fold_caption("Gaps in the lines are periods without usable prices (for example a suspended quote), "
            "left blank rather than joined by a straight line.")
 
 
@@ -808,10 +819,14 @@ def _exception_cluster(bt, col):
         n = int(((months >= m) & (months <= m + 2)).sum())
         if n > best:
             best, start = n, m
-    if best * 2 < len(exc):
+    if best * 2 < len(exc) or best < 3:
         return ""
-    end = min(start + 2, months.max())
-    return f" ({best} of them in {start.strftime('%b')} to {end.strftime('%b %Y')})"
+    inside = months[(months >= start) & (months <= start + 2)]
+    first, last = inside.min(), inside.max()   # months that hold exceptions, not empty edges
+    span = (first.strftime('%b %Y') if first == last else
+            f"{first.strftime('%b')} to {last.strftime('%b %Y')}" if first.year == last.year else
+            f"{first.strftime('%b %Y')} to {last.strftime('%b %Y')}")
+    return f" ({best} of the {len(exc)} exceptions in {span})"
 
 
 def _backtest_rows(bt, n):
@@ -1134,7 +1149,8 @@ else:
         common.fold_caption(
             f"Book P&L on {_bk_end:%d %b %Y}: {common.eur_m(_pnl_last)}"
             + ((", beyond" if -_pnl_last > _prior_var else ", within")
-               + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var else ".")
+               + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var and _pnl_last < 0
+               else ".")
             + (f" The limit uses a VaR 95% that the backtest below rejects ({_r95['Exceptions']} exceptions against "
                f"{_r95['Expected']} expected in the last {len(_bt_lim)} days), so the usage can understate the risk."
                if _r95 is not None and _r95['_p'] < 0.05 and _r95['Exceptions'] > _r95['Expected'] else ""),
