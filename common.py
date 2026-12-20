@@ -2727,6 +2727,31 @@ def hist_diversification(rets, positions, conf=0.95):
     return alone - book, book, alone
 
 
+def var_scale_to_pass(bt, conf=0.95, alpha=0.05):
+    """The smallest factor by which every day's VaR in the backtest `bt` (var_backtest) must be multiplied for the
+    Kupiec test at `conf` to accept it (p-value at least `alpha`), or None when it already passes or cannot. A day
+    is an exception when its loss is larger than the scaled VaR, so the factor is the (x+1)-th largest ratio of
+    loss to VaR, x being the most exceptions Kupiec accepts."""
+    c = f"VaR{int(conf * 100)}"
+    n = len(bt)
+    if n == 0 or (bt[c] <= 0).any():
+        return None
+    x_now = int((bt["PnL"] < -bt[c]).sum())
+    if kupiec_pof(n, x_now, 1 - conf)[1] >= alpha:
+        return None
+    ok = [x for x in range(0, n + 1) if x <= n * (1 - conf) * 2 and kupiec_pof(n, x, 1 - conf)[1] >= alpha]
+    if not ok or x_now < min(ok):
+        return None
+    ratio = np.sort((-bt["PnL"] / bt[c]).values)[::-1]
+    return float(ratio[max(ok)])
+
+
+def legs_without_data(positions, available):
+    """Positions held (non-zero) whose instrument has no data in the book panel: a limit verdict without them
+    would judge a different book."""
+    return [k for k, v in positions.items() if v and k not in set(available)]
+
+
 # Historical scenarios (spec section 3): fixed quantities, euro P&L.
 def scenario_end(close, first, days=SCENARIO_DAYS, low=True):
     """The window rule of the scenarios: the first day is `first` (day 1), and the window ends on the lowest (or
@@ -2791,7 +2816,12 @@ def replay_fixed(closes, kinds, fx, positions, first, last, min_cover=0.7, max_b
     held = [k for k, v in positions.items() if v]
     out["missing_held"] = [k for k in held if out["inst"].get(k) is None]
     if held and not out["missing_held"]:
-        daily = pd.concat([out["inst"][k]["daily"] * positions[k] for k in held], axis=1).fillna(0).sum(axis=1)
+        # Plain Series: pandas 3 compares the attrs of the parts when it concatenates, and load_close keeps a
+        # Series in attrs["volume"], which raised "truth value of a Series is ambiguous" for a WTI and Brent book
+        # (fuzz audit r2/44).
+        daily = pd.concat([pd.Series((out["inst"][k]["daily"] * positions[k]).to_numpy(),
+                                     index=out["inst"][k]["daily"].index) for k in held],
+                          axis=1).fillna(0).sum(axis=1)
         out["book"] = float(daily.sum())
         out["worst_day"], out["worst_pnl"] = daily.idxmin(), float(daily.min())
     return out
@@ -2939,7 +2969,9 @@ def severity_shocks(summ, short, ref="Brent Crude Oil"):
                     capped.append(name)
                 else:
                     down = (-r["k_down"] * sq, "B")
-        out[name] = dict(up=up, down=down)
+        # The instrument's own worst moves, kept for the caps on [C] moves and for the TTF and Brent scenario,
+        # which is sized by each leg's own worst real 10-day move, never a borrowed one.
+        out[name] = dict(up=up, down=down, own=(s["down"], s["up"]))
     return out, capped
 
 
@@ -2950,7 +2982,7 @@ def reverse_stress(cov, w, loss):
     sw = cov @ w
     var = float(w @ sw)
     r = -loss * sw / var
-    return dict(r=r, d=loss / np.sqrt(var), pnl=w * r, sigma=np.sqrt(var))
+    return dict(r=r, d=loss / np.sqrt(var), pnl=w * r, sigma=np.sqrt(var), w=w, loss=loss)
 
 
 def joint_ten_day(rets, days=TEN_DAYS, max_span=TEN_DAY_SPAN):
@@ -3044,21 +3076,19 @@ def favourable_pairs_sentence(dc, positions):
 
 def beyond_history(names, moves, summ):
     """The legs of a reverse stress move larger than the instrument's own worst 10-day move in the same direction
-    (ten_day_summary: `down` and `up`). The Mahalanobis distance counts a rise and a fall of the same size alike, so
-    it cannot tell whether a fall this large has happened. Returns a list of (name, move, worst, worst_end).
-    The reverse stress move is a sum of daily returns (the covariance is of daily returns), so where the summary
-    has the same runs as sums (`sum_down`, `sum_up`) the comparison uses them, not the fixed-quantity moves."""
+    (ten_day_summary: `down` and `up`, price changes with a fixed quantity). The Mahalanobis distance counts a rise
+    and a fall of the same size alike, so it cannot tell whether a fall this large has happened. With fixed
+    quantities a leg loses w x r, so losing the limit along r needs a price change of r: the fixed-quantity worst
+    moves are the right comparison. Returns a list of (name, move, worst, worst_end)."""
     out = []
     for k, r in zip(names, moves):
         s = (summ or {}).get(k)
         if not s:
             continue
-        dn, dn_end = (s["sum_down"], s["sum_down_end"]) if "sum_down" in s else (s["down"], s["down_end"])
-        up, up_end = (s["sum_up"], s["sum_up_end"]) if "sum_up" in s else (s["up"], s["up_end"])
-        if r < 0 and r < dn:
-            out.append((k, r, dn, dn_end))
-        elif r > 0 and r > up:
-            out.append((k, r, up, up_end))
+        if r < 0 and r < s["down"]:
+            out.append((k, r, s["down"], s["down_end"]))
+        elif r > 0 and r > s["up"]:
+            out.append((k, r, s["up"], s["up_end"]))
     return out
 
 
@@ -3070,60 +3100,83 @@ def _nonpos_note(names, summ):
             "the worst moves shown leave them out.") if bits else ""
 
 
-def beyond_history_sentence(names, moves, summ):
-    """Whether each leg of the reverse stress move is within its own worst 10-day move. The move is a sum of daily
-    returns (P&L at a constant euro notional), so where the summary has sums the legs are compared in that measure,
-    and the same worst 10 days are also given as a price change with a fixed quantity, the measure of the
-    hypothetical scenarios and the replay, so the two can be read side by side."""
-    summ = summ or {}
-    note = _nonpos_note(names, summ)
-    if not any("sum_down" in summ.get(k, {}) for k in names):
-        over = beyond_history(names, moves, summ)
-        if over:
-            return " ".join(f"{k} {r:+.1%} is beyond its worst 10-day {'fall' if r < 0 else 'rise'} in the data "
-                            f"({w:+.1%}, ending {e:%d %b %Y})." for k, r, w, e in over) + note
-        known = [k for k in names if summ.get(k)]
-        if known:
-            worst = [f"{k} {(summ[k]['down'] if r < 0 else summ[k]['up']):+.1%}"
-                     for k, r in zip(names, moves) if summ.get(k) and abs(r) >= 0.10]
-            return ("Each leg is within its own worst 10-day move in the data"
-                    + (f" ({', '.join(worst)})" if worst else "") + "." + note)
-        return ""
-    over = {o[0] for o in beyond_history(names, moves, summ)}
-    bits, rest = [], False
-    for k, r in zip(names, moves):
-        sm = summ.get(k)
-        if not sm or "sum_down" not in sm:
-            continue
-        if k not in over and abs(r) < 0.10:
-            rest = True
-            continue
-        fall = r < 0
-        w, e = (sm["sum_down"], sm["sum_down_end"]) if fall else (sm["sum_up"], sm["sum_up_end"])
-        wf, ef = (sm["down"], sm["down_end"]) if fall else (sm["up"], sm["up_end"])
-        word = "fall" if fall else "rise"
-        # The same move read as a price change with a fixed quantity, the measure of a futures desk and of the
-        # scenarios above: a loss of the same size needs the same percentage change of the price.
-        fq_beyond = (r < wf) if fall else (r > wf)
-        # Lead with the fixed-quantity reading, the one a futures desk uses; the sum of daily returns follows.
-        bit = (f"{k} {r:+.1%} is {'beyond' if fq_beyond else 'within'} its worst 10-day {word} in the data as a "
-               f"price change with a fixed quantity ({wf:+.1%}, ending {ef:%d %b %Y}); as a sum of daily returns it "
-               f"is {'beyond' if k in over else 'within'} it ({w:+.1%}, ending {e:%d %b %Y}).")
-        bits.append(bit)
-    if not bits and not rest:
-        return ""
-    lead = ("The move is a sum of daily returns (the P&L of a constant euro notional); a desk holding a fixed number "
-            "of contracts reads it as a price change. ")
-    tail = (" The other legs are within theirs." if bits and rest else
-            "Each leg is within its own worst 10-day move in the data in this measure." if rest else "")
-    return (lead + " ".join(bits) + tail).replace("  ", " ") + note
+# Units of the price each leg is quoted in (CARB.MI, the euro line of EU Carbon ETC, is a price per ETC share).
+PRICE_UNITS = {"TTF Natural Gas": ("€", "/MWh"), "Brent Crude Oil": ("$", "/bbl"), "WTI Crude Oil": ("$", "/bbl")}
 
 
-def summary_lines(worst, n_left_out, loss_limit, placeholder, var_limit, rev, names, dmax, dmax_end, summ=None):
+def price_text(name, p):
+    cur, unit = PRICE_UNITS.get(name, ("€", ""))
+    return f"{'-' if p < 0 else ''}{cur}{abs(p):,.2f}{unit}"
+
+
+def reverse_unreachable(names, rev):
+    """One sentence when the reverse stress move cannot happen with fixed quantities (a leg would fall by 100% or
+    more, a price at or below zero), else "". A long-only book smaller than the loss can never lose it."""
+    w, loss = np.asarray(rev["w"], float), rev["loss"]
+    if (w >= 0).all() and w.sum() < loss:
+        return (f"The book is long only, €{w.sum() / 1e6:,.1f}m in all, so with fixed quantities no move loses the "
+                f"€{loss / 1e6:,.1f}m 10-day loss limit.")
+    below = [k for k, r in zip(names, rev["r"]) if r <= -1]
+    if below:
+        return (f"Along the most plausible direction, losing €{loss / 1e6:,.1f}m needs {', '.join(below)} to fall by "
+                "100% or more, which no price can do with fixed quantities.")
+    return ""
+
+
+def reverse_rows(names, rev, prices, summ, as_of=None):
+    """Table of the reverse stress test: each leg's price, the price after the move (fixed quantity: the move is
+    the price change), the move, the leg's own worst 10-day move in the same direction and its P&L. `prices` maps
+    name to the last price of the book."""
+    rows = []
+    col = f"Price on {as_of:%d %b %Y}" if as_of is not None else "Price"
+    for k, r, p in zip(names, rev["r"], rev["pnl"]):
+        s, p0 = (summ or {}).get(k), (prices or {}).get(k)
+        w = ((f"{s['down']:+.1%} (ending {s['down_end']:%d %b %Y})" if r < 0 else
+              f"{s['up']:+.1%} (ending {s['up_end']:%d %b %Y})") if s else "")
+        rows.append({"Instrument": k, col: price_text(k, p0) if p0 is not None else "",
+                     "After the move, about": price_text(k, p0 * (1 + r)) if p0 is not None else "",
+                     "Move over 10 days": f"{r:+.1%}", "Worst 10-day move in the data, same direction": w,
+                     "P&L (€m)": round(p / 1e6, 2)})
+    return rows
+
+
+def reverse_sentence(names, rev, prices=None, summ=None):
+    """The reverse stress test in one or two sentences, led by the price level of the leg that loses most."""
+    out = reverse_unreachable(names, rev)
+    if out:
+        return out
+    loss = rev["loss"]
+    order = sorted(range(len(names)), key=lambda i: rev["pnl"][i])
+    legs = [i for i in order if i == order[0] or abs(rev["r"][i]) >= 0.10]
+    bits = []
+    for i in legs:
+        k, r, p0 = names[i], rev["r"][i], (prices or {}).get(names[i])
+        bits.append(f"{k} from {price_text(k, p0)} to about {price_text(k, p0 * (1 + r))} ({pct(r)})"
+                    if p0 is not None else f"{k} {r:+.1%}")
+    out = (f"Reverse stress test: with fixed quantities, losing €{loss / 1e6:,.1f}m in 10 days takes "
+           + ", with ".join(bits) + ".")
+    over = beyond_history([names[i] for i in legs], [rev["r"][i] for i in legs], summ)
+    if over:
+        out += " " + " ".join(f"{k} goes beyond its worst 10-day {'fall' if r < 0 else 'rise'} in the data "
+                              f"({w:+.1%}, ending {e:%d %b %Y})." for k, r, w, e in over)
+    elif summ and all(names[i] in summ for i in legs):
+        out += " That is within each leg's worst 10-day move in the data."
+    return out
+
+
+def distance_contradicts(names, rev, summ):
+    """True when a leg is beyond its own worst 10-day move while the Mahalanobis distance is below the 99th
+    percentile of the joint moves in the data: the two then read in opposite ways (the distance is measured on
+    sums of daily returns and is symmetric), so the page leaves the distance out."""
+    return bool(beyond_history(names, rev["r"], summ)) and rev.get("d99") is not None and rev["d"] < rev["d99"]
+
+
+def summary_lines(worst, n_left_out, loss_limit, placeholder, var_limit, rev, names, dmax, dmax_end, summ=None,
+                  prices=None):
     """The three lines of the stress-test summary. `worst` is dict(name, type, horizon, pnl, days) or None,
     `n_left_out` the historical scenarios left out, as a list of their names (named on the page) or a count, `rev`
     is reverse_stress's dict for `names` or None, `summ` the ten_day_summary of each instrument (for
-    beyond_history)."""
+    beyond_history), `prices` the last price of each leg (for the price levels of the reverse stress test)."""
     lines = []
     left = list(n_left_out) if isinstance(n_left_out, (list, tuple)) else None
     n_left = len(left) if left is not None else n_left_out
@@ -3135,34 +3188,23 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, var_limit, rev, na
                      "held position has no data in the window" + (f": {', '.join(left)}" if left else "") + ".")
         lines.append(line)
         gap = -worst["pnl"] - loss_limit
-        line = (f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m" + (", a placeholder" if placeholder else "")
+        line = (f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m" + (", an example value" if placeholder else "")
                 + f"), the worst scenario loss, with fixed quantities, is {'above' if gap > 0 else 'below'} it by €{abs(gap) / 1e6:,.2f}m.")
         if worst["type"] == "historical":
             line += f" That scenario runs {worst['days']} trading days and the limit is for 10."
         lines.append(line)
     if rev is not None:
-        legs = ", ".join(f"{k} {r:+.1%} ({eur_m(p)})" for k, r, p in zip(names, rev["r"], rev["pnl"]))
-        biggest = names[int(np.argmin(rev["pnl"]))]
-        line = (f"The smallest joint 10-day move, by Mahalanobis distance, that loses €{loss_limit / 1e6:,.1f}m: "
-                f"{legs}. The largest loss in it is on {biggest}.")
-        _bh = beyond_history_sentence(names, rev["r"], summ)
-        if _bh:
-            line += " " + _bh
-        below = [k for k, r in zip(names, rev["r"]) if r <= -1]
-        if below:
-            # r* is a sum of daily returns (constant notional), so -100% or less needs no negative price.
-            line += (" " + ", ".join(below) + (" falls" if len(below) == 1 else " fall") + " by 100% or more in it, "
-                     "as a sum of daily returns.")
-        lines.append(line)
+        lines.append(reverse_sentence(names, rev, prices, summ))
     return lines
 
 
 MIN_STRESS_ROWS = 200   # returns an instrument needs in the stress period before its covariance is used
 
 
-def narratives(carbon_short, carbon_ok, held=None):
-    """The three narrative scenarios (spec 4.4): core factors and directions. The carbon scenario only when carbon
-    is EU Carbon ETC (a proxy fund is not an allowance price)."""
+def narratives(carbon_short, carbon_ok, held=None, positions=None):
+    """The narrative scenarios (spec 4.4): core factors and directions. The carbon scenario only when carbon
+    is EU Carbon ETC (a proxy fund is not an allowance price). With TTF and Brent held on opposite sides, the
+    scenario that moves both against the book (`own`: each sized by its own worst 10-day move)."""
     # In a demand collapse carbon falls with oil (EU carbon fell about a third in a week in March 2020, S&P Global,
     # 18 Mar 2020), so it is a core factor; its correlation with oil in the data (from Sep 2021) is near zero and
     # would leave it about flat.
@@ -3172,18 +3214,47 @@ def narratives(carbon_short, carbon_ok, held=None):
                                                  if carbon_ok and (held is None or carbon_short in held) else {})})]
     if carbon_ok:
         out.append(dict(name="Carbon market shock", core={carbon_short: "down"}))
+    # Long TTF and short Brent loses most when gas falls as oil rises (16 Dec 2026: TTF -6.5%, Brent +3.6%, the
+    # book beyond its VaR 95%). None of the scenarios above moves the two that way (2026-12 audit r2/49).
+    pos = positions or {}
+    g, b = pos.get("TTF Natural Gas", 0), pos.get("Brent Crude Oil", 0)
+    if g and b and (g > 0) != (b > 0):
+        out.append(dict(name="Gas falls as oil rises" if g > 0 else "Gas rises as oil falls", own=True,
+                        core={"TTF Natural Gas": "down" if g > 0 else "up",
+                              "Brent Crude Oil": "up" if g > 0 else "down"}))
     return out
 
 
-def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok):
+def _own(shock):
+    """(own worst fall, own worst rise) of a severity_shocks entry, or its shocks where it has no own moves."""
+    return shock.get("own", (shock["down"][0], shock["up"][0]))
+
+
+def _capped_moves(mv, core, shocks):
+    """Conditional-mean moves cut to each instrument's own worst 10-day move in the same direction: name ->
+    (move, tag), tag 'C', or 'W' where the cut applies."""
+    out = {}
+    for k, m in mv.items():
+        if k in core:
+            continue
+        lo, hi = _own(shocks[k]) if k in shocks else (-np.inf, np.inf)
+        out[k] = (lo, "W") if m < lo else (hi, "W") if m > hi else (m, "C")
+    return out
+
+
+def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, recent_rets=None):
     """Rows of the hypothetical-scenario table (spec 4.4 and 4.5). `shocks` from severity_shocks, `stress_rets` the
-    euro daily returns of the stress period (all instruments, not NaN-aligned), `positions` the euro notionals.
+    euro daily returns of the stress period (all instruments, not NaN-aligned), `recent_rets` the same for the
+    last 3 years, `positions` the euro notionals.
 
     Single-factor rows: one held instrument moves by its shock, the others by zero. Narrative rows: the core
-    factors move by their shocks and every other held instrument by its conditional mean given them, with the
-    stress period's daily covariance x 10 (zero mean). A narrative whose instruments have fewer than
-    MIN_STRESS_ROWS returns in the stress period is not computed. Each row: dict(name, type, moves = name ->
-    (move, tag), pnl, missing)."""
+    factors move by their shocks and every other held instrument by its conditional mean given them [C], with a
+    daily covariance x 10 (zero mean), cut to the instrument's own worst 10-day move in the same direction. The
+    conditional mean is computed with the stress period's covariance and with the last 3 years', and the row
+    keeps the one worse for the book (`cov`: 'stress' or 'recent'): the stress period alone can give signs
+    against common sense (in 2021-22 gas rose as carbon fell). A narrative whose instruments have fewer than
+    MIN_STRESS_ROWS returns in the stress period is not computed, and left out when none of those is held. Each
+    row: dict(name, type, moves = name -> (move, tag), pnl, missing, cov)."""
     held = [k for k, v in positions.items() if v]
     rows = []
     for k in held:
@@ -3192,18 +3263,35 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok):
         for d in ("up", "down"):
             mv, tag = shocks[k][d]
             rows.append(dict(name=f"{k} {'rise' if d == 'up' else 'fall'}", type="single factor",
-                             moves={k: (mv, tag)}, pnl=positions[k] * mv, missing=[]))
-    for nar in narratives(carbon_short, carbon_ok, held):
+                             moves={k: (mv, tag)}, pnl=positions[k] * mv, missing=[], cov=None))
+    for nar in narratives(carbon_short, carbon_ok, held, positions):
         needed = list(dict.fromkeys(list(nar["core"]) + held))
         short_cols = [k for k in needed if k not in stress_rets or stress_rets[k].notna().sum() < MIN_STRESS_ROWS
                       or k not in shocks and k in nar["core"]]
         if short_cols:
-            rows.append(dict(name=nar["name"], type="narrative", moves={}, pnl=None, missing=short_cols))
+            # A row for a scenario that moves only instruments not held, and cannot be computed, says nothing.
+            if any(k in held for k in short_cols):
+                rows.append(dict(name=nar["name"], type="narrative", moves={}, pnl=None, missing=short_cols,
+                                 cov=None))
             continue
-        blk = stress_rets[needed].dropna()
-        core = {k: shocks[k][d][0] for k, d in nar["core"].items()}
-        mv = conditional_moves(blk.cov().values * TEN_DAYS, needed, core)
-        moves = {k: (mv[k], shocks[k][nar["core"][k]][1] if k in core else "C") for k in needed}
-        rows.append(dict(name=nar["name"], type="narrative", moves=moves,
-                         pnl=sum(positions[k] * mv[k] for k in held), missing=[]))
+        if nar.get("own"):
+            core = {k: _own(shocks[k])[0 if d == "down" else 1] for k, d in nar["core"].items()}
+            core_tags = {k: "W" for k in core}
+        else:
+            core = {k: shocks[k][d][0] for k, d in nar["core"].items()}
+            core_tags = {k: shocks[k][d][1] for k, d in nar["core"].items()}
+        best = None
+        for label, rets in (("stress", stress_rets), ("recent", recent_rets)):
+            if rets is None or any(k not in rets for k in needed):
+                continue
+            blk = rets[needed].dropna()
+            if label == "recent" and len(blk) < MIN_STRESS_ROWS:
+                continue
+            mv = conditional_moves(blk.cov().values * TEN_DAYS, needed, core)
+            moves = {k: (core[k], core_tags[k]) for k in core}
+            moves.update(_capped_moves(mv, core, shocks))
+            pnl = sum(positions[k] * moves[k][0] for k in held)
+            if best is None or pnl < best["pnl"]:
+                best = dict(name=nar["name"], type="narrative", moves=moves, pnl=pnl, missing=[], cov=label)
+        rows.append(best)
     return rows

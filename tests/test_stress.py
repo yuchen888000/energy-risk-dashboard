@@ -378,6 +378,9 @@ def test_hypothetical_rows_single_factor_and_narratives():
     assert gulf["pnl"] == pytest.approx(10e6 * 0.5 - 5e6 * 0.5)
     rets.loc[idx[100]:, "EU Carbon ETC"] = np.nan                 # too few carbon returns in the stress period
     rows = common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True)
+    # Carbon is not held and cannot be computed: no empty row (2026-12 audit r/20).
+    assert all(r["name"] != "Carbon market shock" for r in rows)
+    rows = common.hypothetical_rows(shocks, rets, dict(pos, **{"EU Carbon ETC": 3e6}), "EU Carbon ETC", True)
     carbon = next(r for r in rows if r["name"] == "Carbon market shock")
     assert carbon["pnl"] is None and carbon["missing"] == ["EU Carbon ETC"]
     assert all(r["name"] != "Carbon market shock"
@@ -423,12 +426,23 @@ def test_summary_lines_above_and_below():
     assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[0]
 
 
-def test_summary_flags_a_move_below_zero():
+def test_summary_says_when_the_loss_is_out_of_reach():
+    # Long only and smaller than the loss: one sentence, no moves beyond -100% (2026-12 audit r2/44).
     rv = common.reverse_stress(_cov3(), np.array([1e6, 0.1e6, 0.1e6]), 30e6)
     line = common.summary_lines(None, 0, 30e6, False, 1.5e6, rv, ["a", "b", "c"], 5.0,
                                 pd.Timestamp("2022-03-08"))[0]
-    assert "a, b, c fall by 100% or more in it, as a sum of daily returns" in line
-    assert "price below zero" not in line
+    assert line == ("The book is long only, €1.2m in all, so with fixed quantities no move loses the €30.0m 10-day "
+                    "loss limit.")
+    assert "%" not in line
+    # Long and short, a leg below -100% along the most plausible direction (WTI long, Brent short).
+    cov = np.array([[0.04, 0.018], [0.018, 0.01]])              # vols 0.2 and 0.1, correlation 0.9
+    rv = common.reverse_stress(cov, np.array([10e6, -10e6]), 7.5e6)
+    assert rv["r"][0] <= -1
+    s = common.reverse_unreachable(["WTI Crude Oil", "Brent Crude Oil"], rv)
+    assert s == ("Along the most plausible direction, losing €7.5m needs WTI Crude Oil to fall by 100% or more, "
+                 "which no price can do with fixed quantities.")
+    rv = common.reverse_stress(_cov3(), np.array([10e6, -5e6, 3e6]), 7.5e6)
+    assert common.reverse_unreachable(["a", "b", "c"], rv) == ""
 
 
 # ─── Checks that tell a right implementation from a wrong one (from the code review of 23 Nov 2026) ───
@@ -525,7 +539,7 @@ def test_narrative_moves_the_other_positions_by_their_conditional_mean():
     rets = pd.DataFrame({"TTF Natural Gas": 0.04 * (0.5 * z[:, 1] + z[:, 0]), "Brent Crude Oil": 0.02 * z[:, 1],
                          "EU Carbon ETC": 0.02 * (0.3 * z[:, 0] + z[:, 2])}, index=idx)
     rets.iloc[5, 0] = np.nan                                     # a gap: the covariance uses common rows only
-    shocks = {k: dict(up=(0.5, "W"), down=(-0.4, "W")) for k in rets}
+    shocks = {k: dict(up=(0.5, "W"), down=(-0.4, "W"), own=(-0.9, 0.9)) for k in rets}
     pos = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6, "EU Carbon ETC": 3e6}
     demand = next(r for r in common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True)
                   if r["name"] == "Demand collapse")
@@ -681,31 +695,63 @@ def test_beyond_history_compares_each_leg_in_its_own_direction():
                                     up_end=pd.Timestamp("2022-03-08"))}
     over = common.beyond_history(["TTF Natural Gas", "Brent Crude Oil"], [-0.759, -0.01], summ)
     assert [o[0] for o in over] == ["TTF Natural Gas"]
-    s = common.beyond_history_sentence(["TTF Natural Gas", "Brent Crude Oil"], [-0.759, -0.01], summ)
-    assert s == "TTF Natural Gas -75.9% is beyond its worst 10-day fall in the data (-57.6%, ending 21 Mar 2022)."
     # A fall is never compared with the worst rise (the distance is symmetric, the history is not).
     assert common.beyond_history(["TTF Natural Gas"], [-0.5], summ) == []
-    assert common.beyond_history_sentence(["TTF Natural Gas"], [-0.5], summ) == \
-        "Each leg is within its own worst 10-day move in the data (TTF Natural Gas -57.6%)."
-    assert common.beyond_history_sentence(["X"], [-0.5], summ) == ""
+    assert common.beyond_history(["X"], [-0.5], summ) == []
 
 
-def test_summary_line_names_the_leg_beyond_history():
-    rv = dict(r=np.array([-0.759, -0.01]), pnl=np.array([-7.59e6, 0.04e6]), d=2.8)
-    summ = {"TTF Natural Gas": dict(down=-0.576, down_end=pd.Timestamp("2022-03-21"), up=1.689,
-                                    up_end=pd.Timestamp("2022-03-08"))}
-    line = common.summary_lines(None, 0, 7.5e6, False, 1.5e6, rv, ["TTF Natural Gas", "Brent Crude Oil"], 5.2,
-                                pd.Timestamp("2022-03-08"), summ=summ)[0]
-    assert "beyond its worst 10-day fall in the data (-57.6%" in line
-    assert "most plausible" not in line and "no larger than" not in line
+def _rev_ttf():
+    """The reverse stress move of 17 Dec 2026 (TTF long 10, Brent short 5, carbon long 3, loss 7.5)."""
+    r = np.array([-0.759, -0.007, 0.017])
+    w = np.array([10e6, -5e6, 3e6])
+    return dict(r=r, w=w, pnl=w * r, loss=7.5e6, d=2.8, d99=3.1, dmax=6.1)
 
 
-def test_reverse_stress_text_no_longer_calls_the_move_ordinary():
+_SUMM_TTF = {"TTF Natural Gas": dict(down=-0.576, down_end=pd.Timestamp("2022-03-21"), up=2.08,
+                                     up_end=pd.Timestamp("2022-03-07")),
+             "Brent Crude Oil": dict(down=-0.511, down_end=pd.Timestamp("2020-03-18"), up=0.601,
+                                     up_end=pd.Timestamp("2020-05-05"))}
+
+
+def test_reverse_sentence_leads_with_the_price_level():
+    names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
+    prices = {"TTF Natural Gas": 67.00, "Brent Crude Oil": 86.18, "EU Carbon ETC": 25.61}
+    line = common.summary_lines(None, 0, 7.5e6, False, 1.5e6, _rev_ttf(), names, 6.1, pd.Timestamp("2022-03-07"),
+                                summ=_SUMM_TTF, prices=prices)[0]
+    # 67.00 x (1 - 0.759) = 16.147
+    assert line == ("Reverse stress test: with fixed quantities, losing €7.5m in 10 days takes TTF Natural Gas from "
+                    "€67.00/MWh to about €16.15/MWh (-76%). TTF Natural Gas goes beyond its worst 10-day fall in the "
+                    "data (-57.6%, ending 21 Mar 2022).")
+    assert "Mahalanobis" not in line and "sum of daily returns" not in line
+
+
+def test_reverse_rows_give_prices_and_worst_moves():
+    names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
+    rows = common.reverse_rows(names, _rev_ttf(), {"TTF Natural Gas": 67.0, "Brent Crude Oil": 86.18}, _SUMM_TTF,
+                               as_of=pd.Timestamp("2026-12-16"))
+    assert rows[0]["Price on 16 Dec 2026"] == "€67.00/MWh" and rows[0]["After the move, about"] == "€16.15/MWh"
+    assert rows[0]["Worst 10-day move in the data, same direction"] == "-57.6% (ending 21 Mar 2022)"
+    assert rows[1]["After the move, about"] == "$85.58/bbl"
+    assert rows[2]["Price on 16 Dec 2026"] == "" and rows[2]["Worst 10-day move in the data, same direction"] == ""
+    assert rows[0]["P&L (€m)"] == pytest.approx(-7.59)
+
+
+def test_distance_is_left_out_when_it_contradicts():
+    names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
+    rv = _rev_ttf()
+    assert common.distance_contradicts(names, rv, _SUMM_TTF)        # beyond history, distance below its 99th pct
+    assert not common.distance_contradicts(names, dict(rv, d=3.5), _SUMM_TTF)
+    assert not common.distance_contradicts(names, dict(rv, r=np.array([-0.5, -0.007, 0.017])), _SUMM_TTF)
+
+
+def test_reverse_stress_text_on_the_page():
     src = open(os.path.join(os.path.dirname(__file__), "..", "views", "risk.py"), encoding="utf-8").read()
     assert "no larger than ones already in the data" not in src
     assert "most plausible 10-day move" not in src
-    assert "common.beyond_history_sentence(_rev[\"names\"], _rev[\"r\"], _summ)" in src
+    assert "common.reverse_unreachable(" in src and "common.distance_contradicts(" in src
     assert "too few days in the stress period for" in src
+    # The reverse stress sentence is written once, in the summary (2026-12 audits r/20, r/27).
+    assert "beyond_history_sentence" not in src
 
 
 def test_fold_caption(monkeypatch):
@@ -751,23 +797,14 @@ def test_summary_lines_names_left_out_scenarios():
 
 # ─── 15 Dec 2026: reverse stress compared in its own measure, closes at or below zero named ───
 
-def test_beyond_history_uses_sums_of_daily_returns_when_given():
-    # TTF on 21 Mar 2022: -57.6% with a fixed quantity, -77.0% as a sum of daily returns (the reverse stress
-    # measure). The move -75.9% is within the second, so it is not called beyond history.
+def test_beyond_history_uses_fixed_quantity_moves():
+    # TTF on 21 Mar 2022: -57.6% with a fixed quantity, -77.0% as a sum of daily returns. With fixed quantities a
+    # leg loses w x r, so -75.9% is beyond history whatever the sums say.
     summ = {"TTF Natural Gas": dict(down=-0.576, down_end=pd.Timestamp("2022-03-21"), up=2.08,
                                     up_end=pd.Timestamp("2022-03-07"), sum_down=-0.770,
                                     sum_down_end=pd.Timestamp("2022-03-21"), sum_up=1.40,
                                     sum_up_end=pd.Timestamp("2022-03-07"), nonpos=[])}
-    assert common.beyond_history(["TTF Natural Gas"], [-0.759], summ) == []
-    s = common.beyond_history_sentence(["TTF Natural Gas", "Brent Crude Oil"], [-0.759, -0.007],
-                                        dict(summ, **{"Brent Crude Oil": dict(summ["TTF Natural Gas"])}))
-    # 16 Dec 2026 audit: the same move is also judged as a price change with a fixed quantity, where it is beyond.
-    assert s == ("The move is a sum of daily returns (the P&L of a constant euro notional); a desk holding a fixed "
-                 "number of contracts reads it as a price change. TTF Natural Gas -75.9% is beyond its worst 10-day "
-                 "fall in the data as a price change with a fixed quantity (-57.6%, ending 21 Mar 2022); as a sum of "
-                 "daily returns it is within it (-77.0%, ending 21 Mar 2022). The other legs are within theirs.")
-    s = common.beyond_history_sentence(["TTF Natural Gas"], [-0.80], summ)
-    assert "as a sum of daily returns it is beyond it (-77.0%" in s
+    assert [o[0] for o in common.beyond_history(["TTF Natural Gas"], [-0.759], summ)] == ["TTF Natural Gas"]
 
 
 def test_nonpositive_closes_are_named():
@@ -779,8 +816,6 @@ def test_nonpositive_closes_are_named():
     note = common._nonpos_note(["WTI Crude Oil"], {"WTI Crude Oil": s})
     assert f"WTI Crude Oil on {idx[35]:%d %b %Y}" in note and "are not counted" in note
     assert common._nonpos_note(["WTI Crude Oil"], {"WTI Crude Oil": dict(s, nonpos=[])}) == ""
-    line = common.beyond_history_sentence(["WTI Crude Oil"], [-0.5], {"WTI Crude Oil": s})
-    assert "close at or below zero" in line
 
 
 def test_sums_drop_runs_across_a_nonpositive_close():
@@ -796,3 +831,125 @@ def test_sums_drop_runs_across_a_nonpositive_close():
     sums = [r.iloc[i + 1:i + 11].sum() for i in range(len(close) - 10)
             if r.iloc[i + 1:i + 11].notna().all() and (close.iloc[i:i + 11] > 0).all()]
     assert abs(s["sum_up"] - max(sums)) < 1e-12 and abs(s["sum_down"] - min(sums)) < 1e-12
+
+
+# ─── 2026-12 fixes (workstream F5): [C] under two covariances, the TTF and Brent scenario, the book P&L line ───
+
+def _two_regimes():
+    """Stress period: gas up as carbon falls (correlation -0.6). Last 3 years: gas and carbon together (+0.7)."""
+    rng = np.random.default_rng(11)
+    z = rng.normal(size=(300, 3))
+    idx_s = pd.bdate_range("2021-10-01", periods=300)
+    stress = pd.DataFrame({"TTF Natural Gas": 0.05 * (-0.6 * z[:, 2] + 0.8 * z[:, 0]),
+                           "Brent Crude Oil": 0.02 * z[:, 1], "EU Carbon ETC": 0.02 * z[:, 2]}, index=idx_s)
+    z = rng.normal(size=(300, 3))
+    idx_r = pd.bdate_range("2024-01-01", periods=300)
+    recent = pd.DataFrame({"TTF Natural Gas": 0.03 * (0.7 * z[:, 2] + 0.71 * z[:, 0]),
+                           "Brent Crude Oil": 0.02 * z[:, 1], "EU Carbon ETC": 0.02 * z[:, 2]}, index=idx_r)
+    return stress, recent
+
+
+def test_conditional_mean_keeps_the_covariance_worse_for_the_book():
+    stress, recent = _two_regimes()
+    shocks = {k: dict(up=(0.6, "W"), down=(-0.5, "W"), own=(-0.5, 0.6)) for k in stress}
+    pos = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 3e6}
+    rows = common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True, recent_rets=recent)
+    carbon = next(r for r in rows if r["name"] == "Carbon market shock")
+    names = ["EU Carbon ETC", "TTF Natural Gas"]
+    m_s = common.conditional_moves(stress[names].cov().values, names, {"EU Carbon ETC": -0.5})["TTF Natural Gas"]
+    m_r = common.conditional_moves(recent[names].cov().values, names, {"EU Carbon ETC": -0.5})["TTF Natural Gas"]
+    assert m_s > 0 > m_r                       # the stress period alone gives gas up as carbon halves
+    assert carbon["cov"] == "recent"
+    assert carbon["moves"]["TTF Natural Gas"] == (pytest.approx(max(m_r, -0.5)), "C" if m_r >= -0.5 else "W")
+    assert carbon["pnl"] == pytest.approx(3e6 * -0.5 + 10e6 * max(m_r, -0.5))
+    # Without the last 3 years only the stress period is left.
+    only = next(r for r in common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True)
+                if r["name"] == "Carbon market shock")
+    assert only["cov"] == "stress" and only["pnl"] > carbon["pnl"]
+
+
+def test_conditional_mean_is_cut_to_the_own_worst_move():
+    stress, _ = _two_regimes()
+    shocks = {k: dict(up=(0.6, "W"), down=(-0.5, "W"), own=(-0.5, 0.6)) for k in stress}
+    shocks["TTF Natural Gas"] = dict(up=(2.0, "B"), down=(-0.9, "B"), own=(-0.05, 0.05))
+    rows = common.hypothetical_rows(shocks, stress, {"TTF Natural Gas": 10e6, "EU Carbon ETC": 3e6},
+                                    "EU Carbon ETC", True)
+    carbon = next(r for r in rows if r["name"] == "Carbon market shock")
+    assert carbon["moves"]["TTF Natural Gas"] == (0.05, "W")     # cut to its own worst rise, not the borrowed one
+
+
+def test_gas_falls_oil_rises_scenario_uses_own_worst_moves():
+    stress, recent = _two_regimes()
+    shocks = {"TTF Natural Gas": dict(up=(2.08, "W"), down=(-0.576, "W"), own=(-0.576, 2.08)),
+              "Brent Crude Oil": dict(up=(0.601, "W"), down=(-0.511, "W"), own=(-0.511, 0.601)),
+              "EU Carbon ETC": dict(up=(0.587, "B"), down=(-0.499, "B"), own=(-0.3, 0.4))}
+    pos = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6, "EU Carbon ETC": 3e6}
+    rows = common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True, recent_rets=recent)
+    row = next(r for r in rows if r["name"] == "Gas falls as oil rises")
+    assert row["moves"]["TTF Natural Gas"] == (-0.576, "W") and row["moves"]["Brent Crude Oil"] == (0.601, "W")
+    c = row["moves"]["EU Carbon ETC"][0]
+    assert row["pnl"] == pytest.approx(10e6 * -0.576 - 5e6 * 0.601 + 3e6 * c)
+    # The summary picks it when it is the worst row, and says it is above the limit.
+    worst = min(({"name": r["name"], "type": r["type"], "horizon": "10 days", "pnl": r["pnl"], "days": 10}
+                 for r in rows if r["pnl"] is not None), key=lambda r: r["pnl"])
+    assert worst["name"] == "Gas falls as oil rises"
+    lines = common.summary_lines(worst, 0, 7.5e6, True, 1.5e6, None, [], 0, None)
+    assert "Gas falls as oil rises" in lines[0] and "above it by" in lines[1] and "an example value" in lines[1]
+    # The mirror book gets the mirror scenario; a book with TTF and Brent on the same side gets none.
+    assert [n["name"] for n in common.narratives("EU Carbon ETC", True, None,
+                                                 {"TTF Natural Gas": -1, "Brent Crude Oil": 1})][-1] == \
+        "Gas rises as oil falls"
+    assert all("Gas" not in n["name"] for n in common.narratives("EU Carbon ETC", True, None,
+                                                                 {"TTF Natural Gas": 1, "Brent Crude Oil": 1}))
+
+
+def test_severity_shocks_keep_the_own_worst_moves():
+    ref = _summ(0.02, 0.3, -6.7 * 0.02 * np.sqrt(10))
+    vol = _summ(0.05, 1.0, -0.576)
+    out, _ = common.severity_shocks({"Brent Crude Oil": ref, "TTF": vol}, short=("TTF",))
+    assert out["TTF"]["own"] == (vol["down"], vol["up"])
+
+
+def test_var_scale_to_pass_the_backtest():
+    n = 250
+    idx = pd.bdate_range("2025-01-01", periods=n)
+    var = pd.Series(1.0, index=idx)
+    pnl = pd.Series(0.0, index=idx)
+    # 25 days beyond VaR, with losses 1.01 to 1.49 times it.
+    pnl.iloc[:25] = -np.linspace(1.49, 1.01, 25)
+    bt = pd.DataFrame({"PnL": pnl, "VaR95": var})
+    s = common.var_scale_to_pass(bt)
+    x_ok = max(x for x in range(n) if x <= 25 and common.kupiec_pof(n, x, 0.05)[1] >= 0.05)
+    assert s == pytest.approx(np.sort(-pnl.values)[::-1][x_ok])
+    assert common.kupiec_pof(n, int((-pnl > s * var).sum()), 0.05)[1] >= 0.05
+    assert common.kupiec_pof(n, int((-pnl > (s - 1e-9) * var).sum()), 0.05)[1] < 0.05
+    # A backtest that already passes needs no scale.
+    pnl2 = pnl.copy()
+    pnl2.iloc[12:25] = 0.0
+    assert common.var_scale_to_pass(pd.DataFrame({"PnL": pnl2, "VaR95": var})) is None
+
+
+def test_held_leg_without_data_is_named():
+    assert common.legs_without_data({"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6, "WTI Crude Oil": 0},
+                                    ["TTF Natural Gas", "WTI Crude Oil"]) == ["Brent Crude Oil"]
+    src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
+    a = src.index("common.legs_without_data(positions, book_panel.columns)")
+    assert src.index("st.stop()", a) < src.index("usage_status", a)     # no limit verdict after a missing leg
+
+
+def test_book_text_labels_examples_and_new_window():
+    src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
+    assert "Example values, not a desk's" in src and "(example limit)" in src
+    assert "a placeholder" not in src and "Placeholder" not in src
+    assert "can understate the risk" not in src and "common.var_scale_to_pass(" in src
+    sc = {d["name"]: d for d in _scenarios_from_page()}
+    assert (sc["2026 US-Iran ceasefire"]["first"], sc["2026 US-Iran ceasefire"]["last"]) == ("2026-04-08",
+                                                                                              "2026-04-17")
+
+
+@pytest.mark.skipif(os.environ.get("RUN_NETWORK_TESTS") != "1", reason="needs Yahoo Finance")
+def test_ceasefire_window_follows_the_rule():
+    """The written end day of the ceasefire window is TTF's lowest close in its first 30 trading days."""
+    ttf = common.long_close("TTF=F", pd.Timestamp("2026-12-16").date())
+    d = {x["name"]: x for x in _scenarios_from_page()}["2026 US-Iran ceasefire"]
+    assert common.scenario_end(ttf, d["first"]) == pd.Timestamp(d["last"])

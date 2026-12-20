@@ -77,9 +77,9 @@ with st.sidebar.expander("Methodology: Risk page"):
     - **Stress-period VaR and ES**: today's positions on the 250 trading days since the start of the data (at most
       400 calendar days) in which they have the largest ES 97.5%, equally weighted, after the Basel
       method (BCBS MAR33.7), shown next to the last 250 days.
-    - **Historical scenarios**: today's positions replayed with fixed quantities through five past windows
+    - **Historical scenarios**: today's positions replayed with fixed quantities through six past windows
       (the 2008 Lehman collapse, the 2020 Covid and oil price war, Russia's invasion of Ukraine, the August 2022
-      gas peak, the 2026 Iran war). It shows what happened, not a forecast.
+      gas peak, the 2026 Iran war, the 2026 US-Iran ceasefire). It shows what happened, not a forecast.
     - **Hypothetical scenarios and reverse stress test**: 10-day moves sized from each instrument's worst 10 days
       in the data, and the 10-day move with the smallest Mahalanobis distance that loses the 10-day loss limit,
       each leg compared with the instrument's own worst 10-day move.
@@ -1036,8 +1036,16 @@ SCENARIOS = [
     {"name": "2026 Iran war", "first": "2026-03-02", "last": "2026-03-13",
      "why": "the first two trading weeks after the US-Israeli strikes on Iran (Sat 28 Feb 2026): QatarEnergy "
             "halted LNG output and an IRGC official said Hormuz was closed on 2 Mar"},
+    # A window in which gas falls, the move that hurts a long-TTF book (2026-12 audits r/20, r/28). The US and Iran
+    # announced a two-week ceasefire on Tue 7 Apr 2026, US time (Argus, 8 Apr 2026: "said on Tuesday"); on 8 Apr
+    # European gas futures fell as much as 20% and Brent as much as 17% (Bloomberg Law, 8 Apr 2026). The window
+    # ends at TTF's lowest close in its first 30 trading days (common.scenario_end on TTF=F; tests/test_stress.py).
+    {"name": "2026 US-Iran ceasefire", "first": "2026-04-08", "last": "2026-04-17",
+     "why": "from the two-week US-Iran ceasefire, announced on 7 Apr 2026 (US time), to 17 Apr 2026, TTF's lowest "
+            "close in the first 30 trading days of the window"},
 ]
-_LOSS_LIMIT_DEFAULT = 7.5   # €m, a placeholder (spec 5.4): five times the default VaR 95% limit
+_VAR_LIMIT_DEFAULT = 1.5    # €m, an example value (spec 5.4)
+_LOSS_LIMIT_DEFAULT = 7.5   # €m, an example value (spec 5.4): five times the default VaR 95% limit
 _SHORT_HISTORY = ("TTF Natural Gas", CARBON_SHORT)   # no data for 2008 (TTF) or for 2008 and 2020 (carbon)
 CARBON_OK = CARBON_TICKER == "CARB.L"   # a proxy fund (KRBN, ICLN) is left out of the 10-day stress tests
 _CARBON_EUR_TXT = ("EU Carbon ETC is taken from its euro line on Borsa Italiana (CARB.MI, the same ETC as CARB.L, ISIN "
@@ -1070,7 +1078,8 @@ _TEST_DAYS = 250  # days in the backtest
 positions = {}
 loss_limit = _LOSS_LIMIT_DEFAULT * 1e6
 _placeholder = True
-var_limit_m = 1.5
+var_limit_m = _VAR_LIMIT_DEFAULT
+_var_example = True
 _sp = None
 _stress_panel = None
 _metrics_ok = False
@@ -1080,21 +1089,37 @@ if book_panel is None:
 else:
     st.write("**Positions** (€m notional, positive = long, negative = short):")
     _defaults = {"TTF Natural Gas": 10.0, "WTI Crude Oil": 0.0, "Brent Crude Oil": -5.0, CARBON_SHORT: 3.0}
-    _pos_cols = st.columns(len(book_panel.columns) + 2)
+    # One input for every leg of the book, also one without data in the range: a held leg must not drop out of the
+    # book unseen (fault-injection audit r2/43).
+    _legs = list(_BOOK_TICKERS)
+    _pos_cols = st.columns(len(_legs) + 2)
     positions_m = {}
-    for _col, _name in zip(_pos_cols, book_panel.columns):
+    for _col, _name in zip(_pos_cols, _legs):
         positions_m[_name] = _col.number_input(f"{_name} (€m)", value=_defaults.get(_name, 0.0),
                                                step=0.5, format="%.1f", key=f"pos_{_name}")
-    var_limit_m = _pos_cols[-2].number_input("VaR 95% limit (1-day) (€m)", min_value=0.1, value=1.5,
+    var_limit_m = _pos_cols[-2].number_input("VaR 95% limit (1-day) (€m)", min_value=0.1, value=_VAR_LIMIT_DEFAULT,
                                              step=0.1, format="%.1f", key="var_limit")
     loss_limit_m = _pos_cols[-1].number_input("10-day loss limit (€m)", min_value=0.1, value=_LOSS_LIMIT_DEFAULT,
                                               step=0.5, format="%.1f", key="loss_limit")
     loss_limit = loss_limit_m * 1e6
     _placeholder = loss_limit_m == _LOSS_LIMIT_DEFAULT
-    if _placeholder:
-        _pos_cols[-1].caption("Placeholder: replace it with the desk's stop-loss or allocated capital.")
+    _var_example = var_limit_m == _VAR_LIMIT_DEFAULT
+    _example = [n for n, ex in (("positions", all(positions_m[k] == _defaults.get(k, 0.0) for k in _legs)),
+                                ("VaR limit", _var_example), ("loss limit", _placeholder)) if ex]
+    if _example:
+        common.fold_caption(
+            "Example values, not a desk's: the " + " and ".join(", ".join(_example).rsplit(", ", 1)) + "."
+            + (f" {selected_commodity} is at 0, so it is not in the book."
+               if selected_commodity in positions_m and positions_m[selected_commodity] == 0 else ""), fold=False)
 
     positions = {k: v * 1e6 for k, v in positions_m.items() if v != 0}
+    _no_data = common.legs_without_data(positions, book_panel.columns)
+    if _no_data:
+        # No limit verdict on a book with a held leg missing: the figures would judge a different book.
+        st.warning(f"No figures for this book: {', '.join(_no_data)} {'has' if len(_no_data) == 1 else 'have'} no "
+                   f"prices for {start_date:%d %b %Y} to {end_date:%d %b %Y}. Set "
+                   f"{'it' if len(_no_data) == 1 else 'them'} to 0 to see the rest of the book.")
+        st.stop()
     book_returns = book_panel[list(positions)].dropna() if positions else None
 
     if not positions:
@@ -1148,7 +1173,8 @@ else:
         pl4.metric("Limit usage (VaR 95%)", f"{usage:.0%}",
                    help=f"VaR 95% of €{book_var95 / 1e6:,.2f}m against a VaR 95% limit (1-day) of €{var_limit_m:,.1f}m.")
         st.markdown(f"<span style='color:{usage_color}; font-weight:bold'>{usage_status}</span>, "
-                    f"€{book_var95 / 1e6:,.2f}m of €{var_limit_m:,.1f}m used",
+                    f"€{book_var95 / 1e6:,.2f}m of €{var_limit_m:,.1f}m used"
+                    + (" (example limit)" if _var_example else ""),
                     unsafe_allow_html=True)
         st.progress(min(usage, 1.0))
         # The day's P&L and whether the VaR behind the limit holds up, next to the limit (16 Dec 2026 audit): a risk
@@ -1158,15 +1184,24 @@ else:
         _r95 = _backtest_rows(_bt_lim, len(_bt_lim))[0] if len(_bt_lim) >= 100 else None
         _prior_var = (float(_bt_lim['VaR95'].iloc[-1]) if len(_bt_lim) and _bt_lim.index[-1] == pnl.index[-1]
                       else None)
+        # Who made the day's P&L, how often the VaR has been beaten lately, and by how much the VaR would have to
+        # grow to pass its backtest (2026-12 audits r/19, r/28): the usage figure alone cannot be judged.
+        _legs_pnl = book_returns.iloc[-1] * pd.Series(positions)
+        _exc = _bt_lim['Exc95'] if len(_bt_lim) else pd.Series(dtype=bool)
+        _scale = common.var_scale_to_pass(_bt_lim) if _r95 is not None else None
         common.fold_caption(
-            f"Book P&L on {_bk_end:%d %b %Y}, the latest day with a price for every position: "
-            f"{common.eur_m(_pnl_last)}"
+            f"Book P&L on {_bk_end:%d %b %Y}: {common.eur_m(_pnl_last)}"
+            + (" (" + ", ".join(f"{k} {common.eur_m(v)}" for k, v in _legs_pnl.items()) + ")"
+               if len(positions) > 1 else "")
             + ((", beyond" if -_pnl_last > _prior_var else ", within")
                + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var and _pnl_last < 0
                else ".")
-            + (f" The limit uses a VaR 95% that the backtest below rejects ({_r95['Exceptions']} exceptions against "
-               f"{_r95['Expected']} expected in the last {len(_bt_lim)} days), so the usage can understate the risk."
-               if _r95 is not None and _r95['_p'] < 0.05 and _r95['Exceptions'] > _r95['Expected'] else ""),
+            + (f" Days beyond VaR 95%: {int(_exc.tail(20).sum())} of the last 20 (1 expected), "
+               f"{int(_exc.tail(60).sum())} of the last 60 (3 expected)." if len(_exc) >= 60 else "")
+            + (f" The backtest below rejects this VaR 95% ({_r95['Exceptions']} exceptions against "
+               f"{_r95['Expected']} expected in {len(_bt_lim)} days). It passes at {_scale:.2f} times the VaR "
+               f"(€{_scale * book_var95 / 1e6:,.2f}m), which uses {_scale * usage:.0%} of the limit."
+               if _scale is not None else ""),
             fold=False)
 
         # The stress period is found first: the diversification check below and the hypothetical scenarios and
@@ -1432,6 +1467,7 @@ else:
 
 # ─── Stress tests: computed here so the summary under the VaR figures can use them ───
 _replay, _hypo, _rev, _summ, _shocks, _capped = {}, [], None, {}, {}, []
+_recent_from = None
 _closes, _fx_long, _daily_long = {}, None, None
 if positions:
     _fx_long = common.load_close(common.FX_TICKER, common.LONG_FROM, end_date)
@@ -1452,7 +1488,10 @@ if positions:
     _w_held = {k: v for k, v in positions.items() if CARBON_OK or k != CARBON_SHORT}
     if _sp is not None and _shocks and _w_held:
         _sblk_all = _stress_panel.loc[_sp['start']:_sp['end']]
-        _hypo = common.hypothetical_rows(_shocks, _sblk_all, _w_held, CARBON_SHORT, CARBON_OK)
+        # The conditional means are also computed on the last 3 years, and each row keeps the worse for the book.
+        _recent_from = pd.Timestamp(end_date) - pd.DateOffset(years=3)
+        _hypo = common.hypothetical_rows(_shocks, _sblk_all, _w_held, CARBON_SHORT, CARBON_OK,
+                                         recent_rets=_stress_panel.loc[_recent_from:])
         _names_rev = list(_w_held)
         _blk_rev = _sblk_all[_names_rev].dropna()
         if len(_blk_rev) >= common.MIN_STRESS_ROWS:
@@ -1462,6 +1501,11 @@ if positions:
             _dist = common.mahalanobis(_joint.values, _cov10)
             _rev.update(names=_names_rev, dmax=float(_dist.max()), dmax_end=_joint.index[int(_dist.argmax())],
                         d99=float(np.percentile(_dist, 99)), n_joint=len(_dist), joint_from=_joint.index[0])
+            # Each leg's price on the book's last day, for the price levels of the reverse stress test.
+            _rev_asof = book_returns.index[-1] if _metrics_ok else pd.Timestamp(end_date)
+            _rev["prices"] = {k: float(_closes[k].loc[:_rev_asof].dropna().iloc[-1]) for k in _names_rev
+                              if k in _closes and _closes[k].loc[:_rev_asof].notna().any()}
+            _rev["as_of"] = _rev_asof
 
 if _metrics_ok:
     _cands = []
@@ -1481,7 +1525,8 @@ if _metrics_ok:
     _worst = min(_cands, key=lambda c: c["pnl"]) if _cands else None
     _lines = common.summary_lines(_worst, _left_out, loss_limit, _placeholder, var_limit_m * 1e6, _rev,
                                   _rev["names"] if _rev else [], _rev["dmax"] if _rev else 0,
-                                  _rev["dmax_end"] if _rev else None, summ=_summ)
+                                  _rev["dmax_end"] if _rev else None, summ=_summ,
+                                  prices=_rev["prices"] if _rev else None)
     if _lines:
         with _summary_box:
             st.write("**Stress tests in brief** (details in the sections below)")
@@ -1629,7 +1674,7 @@ else:
         "the largest one-day loss of the book inside the window. Windows: "
         + " ".join(f"{sc['name']}: {sc['why']}." for sc in SCENARIOS) + " "
         "The 2008 and 2020 windows follow one rule: the first day is the first trading day of the event, and the "
-        "window ends at Brent's lowest close within its first 30 trading days. Prices: Yahoo Finance continuous "
+        "window ends at Brent's lowest close within its first 30 trading days, the ceasefire window at TTF's. Prices: Yahoo Finance continuous "
         "front-month futures for TTF (NYMEX), Brent and WTI (Brent and WTI from Jul 2007 for these windows), and "
         f"{'EU Carbon ETC on its euro line (CARB.MI)' if CARBON_OK else CARBON_LABEL}. TTF has no data before 23 "
         f"Oct 2017 and {_CARBON_START_TXT}, so the 2008 window has neither and the 2020 window has no "
@@ -1681,8 +1726,16 @@ else:
     _brent_last = _ref["last"] if _ref else end_date
     # The key to the tags and the scale caveat stay visible: without them the cells and the x VaR column cannot be
     # read. The sizes and their sources go in the folded note under it.
+    # Which covariance each narrative row used: the stress period's or the last 3 years', whichever loses more.
+    _by_cov = {c: [h["name"] for h in _hypo if h.get("cov") == c] for c in ("stress", "recent")}
+    _and = lambda xs: " and ".join(", ".join(xs).rsplit(", ", 1))
+    _cov_txt = ", and ".join(f"{lab} for {_and(_by_cov[c])}" for c, lab in
+                             (("recent", f"the last 3 years' (since {_recent_from:%d %b %Y})"),
+                              ("stress", "the stress period's")) if _by_cov[c])
     common.fold_caption("[W] worst 10-day move in the data. [B] severity borrowed from Brent. [C] conditional mean "
-                        "given the scenario's core moves. The x VaR 95% limit (1-day) column is only a sense of scale: "
+                        "given the scenario's core moves, under the covariance worse for the book"
+                        + (f". It is {_cov_txt}" if _cov_txt else "") + ". A [C] move larger than the instrument's "
+                        "own worst is cut to it [W]. The x VaR 95% limit (1-day) column is only a sense of scale: "
                         "the limit is for 1 day and the scenarios for 10."
                         + common._nonpos_note([k for k in positions if positions[k]], _summ), fold=False)
     common.fold_caption(("[B]: " + f"{_ref['k_up']:.1f} (rises) and {_ref['k_down']:.1f} (falls) standard deviations "
@@ -1718,11 +1771,15 @@ else:
         "core instruments by their shocks and every other position by its conditional mean given them, as in "
         "Kupiec (1998). Breuer, Jandačka, Rheinberger and Summer (2009) show that for elliptical distributions this "
         f"choice is the most plausible of the usual ones. The covariance is that of the stress period "
-        f"({_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}), daily, times 10, with a mean of zero, an assumption. MAR33.4 asks for 10-day changes without scaling from a shorter horizon. "
+        f"({_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}) or of the last 3 years, whichever loses more, daily, "
+        f"times 10, with a mean of zero, an assumption. The stress period alone can turn a sign against common "
+        f"sense (in 2021 to 2022 gas rose as carbon fell). MAR33.4 asks for 10-day changes without scaling from a shorter horizon. "
         "Here the covariance is scaled from daily returns, which leaves out autocorrelation.",
         "Gulf supply disruption: Brent and TTF rise. Demand collapse: Brent falls"
         + (f", and {CARBON_SHORT} with it when it is held" if CARBON_OK else "") + ". "
         + ("Carbon market shock: EU Carbon ETC falls. " if CARBON_OK else "")
+        + "".join(f"{h['name']}: TTF and Brent move against the book, each by its own worst 10-day move. "
+                  for h in _hypo if h["name"] in ("Gas falls as oil rises", "Gas rises as oil falls"))
         + "The US EIA puts oil flows through the Strait of Hormuz at "
         "about 20% of global petroleum liquids consumption and LNG flows at over 20% of global LNG trade in the "
         "first half of 2025 (World Oil Transit Chokepoints, updated 3 Mar 2026)."
@@ -1738,8 +1795,8 @@ else:
         "one with the smallest Mahalanobis distance under the same covariance: r* = -L x Sw / (w'Sw), at "
         "distance L / sqrt(w'Sw). This is the dual form of the worst-case search of Breuer et al. (2009). The "
         "distance treats returns as jointly normal, while real returns have fat tails, so the largest joint "
-        "10-day move in the data (sums of 10 daily returns on common trading days) is shown next to it. Linear "
-        "positions only."
+        "10-day move in the data (sums of 10 daily returns on common trading days) is shown next to it when the two "
+        "agree. Linear positions only."
         + ("" if CARBON_OK or CARBON_SHORT not in positions else " " + _CARBON_PROXY_TXT))
 
 
@@ -1756,19 +1813,26 @@ elif _rev is None:
     st.info("The reverse stress test needs the stress period of the book, which is not available for these "
             "positions and dates.")
 else:
-    _table(pd.DataFrame({
-        "Move over 10 days": [f"{r:+.1%}" + (" (100% or more as a sum of daily returns)" if r <= -1 else "") for r in _rev["r"]],
-        "P&L (€m)": [round(p / 1e6, 2) for p in _rev["pnl"]]}, index=_rev["names"]))
-    _bh = common.beyond_history_sentence(_rev["names"], _rev["r"], _summ)
-    # The distance means nothing without its scale, so both stay visible.
-    common.fold_caption((_bh + " " if _bh else "")
-                        + f"Mahalanobis distance of this move: {_rev['d']:.1f}, against {_rev['dmax']:.1f} for the "
-                        f"largest joint 10-day move of the same positions in the data (99th percentile "
-                        f"{_rev['d99']:.1f}).", fold=False)
-    common.fold_caption(f"Loss: €{loss_limit / 1e6:,.1f}m, the 10-day loss limit"
-                        + (" (a placeholder)" if _placeholder else "")
-                        + f". The largest joint move ends {_rev['dmax_end']:%d %b %Y}, among {_rev['n_joint']} "
-                        f"moves since {_rev['joint_from']:%b %Y}. "
-                        "The distance counts a rise and a fall of the same size alike, which is why each leg is "
-                        "compared with its own worst 10-day move in the same direction. The distance grows in "
-                        "proportion to the loss limit.")
+    _unreach = common.reverse_unreachable(_rev["names"], _rev)
+    if _unreach:
+        # No table of moves beyond -100%: a price cannot get there (fuzz audit r2/44). The reason is in the
+        # stress tests in brief, so it is not repeated here.
+        st.write(f"No move to show: with fixed quantities the €{loss_limit / 1e6:,.1f}m loss limit is out of reach "
+                 "(see the stress tests in brief).")
+    else:
+        _table(pd.DataFrame(common.reverse_rows(_rev["names"], _rev, _rev["prices"], _summ,
+                                                as_of=_rev["as_of"])).set_index("Instrument"))
+        # The distance is measured on sums of daily returns and treats a rise and a fall alike: when a leg is beyond
+        # its own worst move while the distance is ordinary, the two read in opposite ways, so the distance is left
+        # out (2026-12 audits r/20, r/31).
+        _show_d = not common.distance_contradicts(_rev["names"], _rev, _summ)
+        common.fold_caption("With fixed quantities, each leg's move is its price change. "
+                            + (f"Mahalanobis distance of this move: {_rev['d']:.1f}, against {_rev['dmax']:.1f} for "
+                               f"the largest joint 10-day move of the same positions in the data (99th percentile "
+                               f"{_rev['d99']:.1f})." if _show_d else ""), fold=False)
+        common.fold_caption(f"Loss: €{loss_limit / 1e6:,.1f}m, the 10-day loss limit"
+                            + (" (an example value)" if _placeholder else "") + "."
+                            + (f" The largest joint move ends {_rev['dmax_end']:%d %b %Y}, among {_rev['n_joint']} "
+                               f"moves since {_rev['joint_from']:%b %Y}. The distance is measured on sums of daily "
+                               "returns, counts a rise and a fall of the same size alike and grows in proportion "
+                               "to the loss limit." if _show_d else ""))
