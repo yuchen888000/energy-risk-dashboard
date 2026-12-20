@@ -54,7 +54,7 @@ def _eff(e):
     return f"{e:.0%}"
 
 
-ctx = common.context()
+ctx = common.context(warn_carbon=False)
 start_date, end_date = ctx.start_date, ctx.end_date
 
 with st.sidebar.expander("Methodology: Power page"):
