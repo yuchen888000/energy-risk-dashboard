@@ -66,20 +66,59 @@ CARBON_CANDIDATES = [
 
 
 
-@st.cache_data(ttl=3600, show_spinner="Resolving carbon benchmark...")
-def resolve_carbon_benchmark():
-    """Return the first carbon candidate that yfinance can actually serve."""
+# How long a fallback carbon benchmark (KRBN, ICLN) is kept before CARB.L is tried again. CARB.L itself is kept for
+# an hour, like every other download; one empty answer from Yahoo must not switch every visitor to a proxy for an
+# hour (20 Dec 2026 fault test, r2/43 #4).
+CARBON_RECHECK_SECONDS = 300
+
+
+class _CarbonFallback(Exception):
+    """Raised inside _carbon_primary so that a fallback is never stored in its one-hour cache."""
+
+
+@st.cache_data(ttl=CARBON_RECHECK_SECONDS, show_spinner="Resolving carbon benchmark...")
+def _probe_carbon():
+    """The first carbon candidate that yfinance can actually serve (CARB.L is asked twice before a proxy is used)."""
     probe_start = (pd.Timestamp.today() - pd.Timedelta(days=730)).strftime("%Y-%m-%d")
-    for cand in CARBON_CANDIDATES:
-        try:
-            probe = yf.download(cand["ticker"], start=probe_start, progress=False)
-            if probe is None or probe.empty:
-                continue
-            if probe["Close"].squeeze().notna().sum() > 30:
-                return cand
-        except Exception:
-            continue
+    for i, cand in enumerate(CARBON_CANDIDATES):
+        for _try in range(2 if i == 0 else 1):
+            try:
+                probe = yf.download(cand["ticker"], start=probe_start, progress=False)
+                if probe is not None and not probe.empty and probe["Close"].squeeze().notna().sum() > 30:
+                    return cand
+            except Exception:
+                pass
     return CARBON_CANDIDATES[-1]
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _carbon_primary():
+    """CARB.L when Yahoo serves it, cached for an hour; raises _CarbonFallback otherwise (not cached)."""
+    cand = _probe_carbon()
+    if cand["ticker"] != CARBON_CANDIDATES[0]["ticker"]:
+        raise _CarbonFallback
+    return cand
+
+
+def resolve_carbon_benchmark():
+    """Return the first carbon candidate that yfinance can actually serve. CARB.L is kept for an hour; a fallback
+    (KRBN, ICLN) only for CARBON_RECHECK_SECONDS, after which CARB.L is tried again."""
+    try:
+        return _carbon_primary()
+    except _CarbonFallback:
+        return _probe_carbon()
+
+
+def carbon_fallback_line(carbon):
+    """One line for the page when the carbon benchmark is not CARB.L, else ''."""
+    first = CARBON_CANDIDATES[0]
+    if carbon["ticker"] == first["ticker"]:
+        return ""
+    what = ("a clean-energy equity fund, not a carbon price" if carbon["ticker"] == "ICLN"
+            else "not a pure EU carbon price")
+    return (f"⚠️ Yahoo Finance returned no `{first['ticker']}` prices, so carbon on this page is "
+            f"{carbon['label']}, {what}. `{first['ticker']}` is tried again every "
+            f"{CARBON_RECHECK_SECONDS // 60} minutes.")
 
 
 
@@ -178,6 +217,12 @@ OIL_COMPARE = {"HO=F": ("BZ=F", "Brent Crude Oil ($/barrel)"), "HG=F": ("BZ=F", 
 # 2017 follows the front month by the exchange rule (equal to EIA's NYMEX ULSD contract 1 on all 1,819 common days to
 # Apr 2024), so the live row would show a roll that the settlement then undoes.
 SETTLED_ONLY = ("HG=F", "HO=F")
+# Tickers whose statistics (30-day volatility, percentile, pre-war multiple, VaR, GARCH, the Market page's checks,
+# correlations, the book) use settled rows only: SETTLED_ONLY and the two crude benchmarks. A live WTI or Brent row
+# is often the next contract (BZ=F and CL=F on 17 Dec 2026) and, at 13:30 Berlin that day, pushed the 4 Nov returns
+# out of the window: 39% against 46% (Brent) and 45% (WTI) from settlements (audits r/16, r/18, r/33). For BZ=F
+# and CL=F the page header keeps the live price (compute_core's header_price).
+STATS_SETTLED_ONLY = SETTLED_ONLY + ("BZ=F", "CL=F")
 # Decimals of the header price where two would hide the exchange's tick (HO 0.0001 $/gal, HG 0.0005 $/lb).
 PRICE_DECIMALS = {"HO=F": 4, "HG=F": 4}
 
@@ -188,17 +233,24 @@ def berlin_today():
     return pd.Timestamp.now(tz="Europe/Berlin").date()
 
 
-def context():
+def context(warn_carbon=True):
     """Everything a page needs to know about the current selection.
 
     The commodity selector and date inputs live in app.py (keys: commodity,
-    start_date, end_date), so the choice carries across pages.
+    start_date, end_date), so the choice carries across pages. When the carbon benchmark is a fallback
+    (carbon_fallback_line), the page shows one warning line, unless `warn_carbon` is False (the Power page, which
+    prices carbon from EEX). A carbon selection made under another benchmark stays on carbon.
     """
     carbon = resolve_carbon_benchmark()
     commodities = build_commodities(carbon)
     name = st.session_state.get("commodity")
+    if name not in commodities and name in {c["name"] for c in CARBON_CANDIDATES}:
+        name = carbon["name"]
     if name not in commodities:
         name = next(iter(commodities))
+    _fb = carbon_fallback_line(carbon)
+    if _fb and warn_carbon:
+        st.warning(_fb)
     commodity = commodities[name]
     is_carbon = commodity["ticker"] == carbon["ticker"]
     return SimpleNamespace(
@@ -305,19 +357,24 @@ def _download_batch(ticker, first, today):
     try:
         data = yf.download(tickers if len(tickers) > 1 else ticker, start=first,
                            end=pd.Timestamp(today) + pd.Timedelta(days=1), progress=False)
-    except Exception:
-        return pd.DataFrame()
-    if data is None or data.empty:
-        return pd.DataFrame()
-    close = data['Close']
-    if isinstance(close, pd.Series):
-        close = close.to_frame(ticker)
-    if ticker not in close:
-        return pd.DataFrame()
+    except Exception as e:
+        print(f"[download] {ticker} failed: {e!r}", flush=True)
+        data = None
+    close = None
+    if data is not None and not data.empty and 'Close' in data:
+        close = data['Close']
+        if isinstance(close, pd.Series):
+            close = close.to_frame(ticker)
+    if close is None or ticker not in close:
+        # Nothing for the series. A series with a saved copy goes on with an empty frame and is filled from the copy
+        # below (20 Dec 2026 fault test: an empty answer from Yahoo stopped the Power page before the copy was read).
+        if ticker not in _SAVED_COPIES:
+            return pd.DataFrame()
+        close, data = pd.DataFrame(columns=tickers, index=pd.DatetimeIndex([]), dtype=float), None
     # Days Yahoo shows no trades among the last 30 rows with a price: a close on such a day is not a traded price.
     zero_volume, volume = None, None
     try:
-        _vol = data['Volume']
+        _vol = data['Volume'] if data is not None else None
         _vol = _vol[ticker] if isinstance(_vol, pd.DataFrame) else _vol
         volume = _vol.reindex(close[ticker].dropna().index)
         _vol = volume.tail(30)
@@ -383,13 +440,31 @@ def _download_batch(ticker, first, today):
     return out
 
 
+def _empty_close():
+    """An empty close series on a date index. An empty Series has a RangeIndex, which cannot be compared with a date
+    (TypeError in _slice when Yahoo returned nothing for EURUSD=X or CARB.MI, 20 Dec 2026 fault test)."""
+    return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+
+
+def _column(batch, name):
+    """Column `name` of a shared download (_download_batch), empty if absent, without the download's attrs. The
+    attrs hold a volume Series, and pandas compares attrs when it combines series: concatenating two such columns
+    raised "The truth value of a Series is ambiguous" (book of WTI and Brent only, 20 Dec 2026 input test)."""
+    if name not in batch:
+        return _empty_close()
+    col = batch[name].copy()
+    col.attrs = {}
+    return col
+
+
 def _download_close(ticker, first, today):
     """The continuous series of the shared download (_download_batch), empty if unavailable."""
-    batch = _download_batch(ticker, first, today)
-    return batch[ticker] if ticker in batch else pd.Series(dtype=float)
+    return _column(_download_batch(ticker, first, today), ticker)
 
 
 def _slice(close, start, end):
+    if not len(close):
+        return _empty_close()
     return close[(close.index >= pd.Timestamp(start)) & (close.index <= pd.Timestamp(end))]
 
 
@@ -446,7 +521,7 @@ def show_skipped_days_note(ticker, start, end=None):
                    "covers more than one day.")
 
 
-_ZERO_VOLUME_NOTE = {"CARB.L"}   # thinly traded: say when the latest day has no trade
+_ZERO_VOLUME_NOTE = {"CARB.L", "CARB.MI"}   # thinly traded: say when the latest day has no trade
 
 
 def header_contract(ticker, start, last_day):
@@ -466,7 +541,7 @@ def header_contract(ticker, start, last_day):
         return None
     sym = contract_symbol(root, delivery)
     batch = shared_download(ticker, start)
-    own = batch[sym].dropna() if sym in batch else pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    own = _column(batch, sym).dropna()
     own = own[own.index <= d]   # an empty RangeIndex would not compare with a date (past end dates, 24 Nov 2026)
     tracked = match_front_contract(batch, ticker, d) if len(batch) and d in batch.index else None
     return dict(symbol=sym, delivery=delivery, expiry=contract_expiry(root, pd.Timestamp(delivery)),
@@ -523,6 +598,13 @@ def series_return_phrase(ticker, start, rc, px):
     return out
 
 
+def pct_change_defined(last, before):
+    """% change from `before` to `last`, or None when either is at or below zero: a % change is not defined there
+    (WTI: 18.27 on 17 Apr 2020, -37.63 on 20 Apr, 10.01 on 21 Apr; 17 to 21 Apr read "fell 45.21%" while the price
+    rose on the day; audit r2/42). simple_returns applies the same rule to every statistic."""
+    return (last / before - 1) * 100 if last > 0 and before > 0 else None
+
+
 def show_price_header(core, ticker, name, unit, end_date, start):
     """The latest price and its moves at the top of the Risk and Market pages. Without them a reader cannot see a
     large move or a wrong price: the statistics below are percentiles and thresholds.
@@ -531,11 +613,14 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     (header_contract). When Yahoo's continuous series has already moved to the next contract, the front
     contract's own closes are used, so the 1-day and 5-day changes are moves of one contract and not the price
     gap between two."""
-    price = core['df_analysis']['Price'].dropna()
+    # compute_core's header_price: the statistics' prices plus WTI's and Brent's live row and any price at or
+    # below zero (the statistics use settlements only and leave non-positive prices out).
+    price = core.get('header_price', core['df_analysis']['Price']).dropna()
     if len(price) < 2:
         return
     last_day = price.index[-1]
-    _unit = unit if ticker in CURVE_ROOTS or ticker in SETTLED_ONLY else "USD"
+    _unit = (unit if ticker in CURVE_ROOTS or ticker in SETTLED_ONLY else "EUR" if ticker.endswith(".MI")
+             else "USD")
     _dec = PRICE_DECIMALS.get(ticker, 2)
     hc = header_contract(ticker, start, last_day)
     root = CURVE_ROOTS[ticker][0] if ticker in CURVE_ROOTS else None
@@ -571,16 +656,18 @@ def show_price_header(core, ticker, name, unit, end_date, start):
                           f"exchange expiry rule is {_fm}, trading until {hc['expiry']:%d %b}, and it has no price on "
                           f"Yahoo Finance for {last_day:%d %b}.{_ol}")
     last = float(price.iloc[-1])
-    ret_1 = (last / float(price.iloc[-2]) - 1) * 100
+    ret_1 = pct_change_defined(last, float(price.iloc[-2]))
+    ret_5 = pct_change_defined(last, float(price.iloc[-6])) if len(price) >= 6 else None
+    _nonpos = [d for d in price.index[-6:] if float(price.loc[d]) <= 0]
     _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
     _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
               else f"{_kind}, {hg_front_delivery(last_day):%b %y} contract ({last_day:%d %b})" if ticker == "HG=F"
               else f"{_kind} ({last_day:%d %b})")
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
-    c2.metric(f"1-day change (from {price.index[-2]:%d %b})", f"{ret_1:+.2f}%")
+    c2.metric(f"1-day change (from {price.index[-2]:%d %b})", "n/a" if ret_1 is None else f"{ret_1:+.2f}%")
     if len(price) >= 6:
-        c3.metric(f"5-day change (from {price.index[-6]:%d %b})", f"{(last / float(price.iloc[-6]) - 1) * 100:+.2f}%")
+        c3.metric(f"5-day change (from {price.index[-6]:%d %b})", "n/a" if ret_5 is None else f"{ret_5:+.2f}%")
     rc = core.get('rolls')
     rolls = [pd.Timestamp(r[0]) for r in rc['rolls']] if rc and rc.get('rolls') else []
     if own_used:
@@ -599,6 +686,9 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         rolls = sorted(set(rolls) | set(brent_roll_days(price.index[-7:])))
     in_5 = [d for d in rolls if len(price) >= 6 and d > price.index[-6]]
     bits = [early_note] if early_note else []
+    if _nonpos and (ret_1 is None or ret_5 is None):
+        bits.append(f"{name} settled at {float(price.loc[_nonpos[-1]]):.2f} on {_nonpos[-1]:%d %b %Y}: a % change "
+                    "from or to a price at or below zero is not defined.")
     if last_day in rolls and not early_note:
         bits.append(f"{last_day:%d %b} is a contract roll day, so part of the 1-day change is the price gap between "
                     "two contracts.")
@@ -661,23 +751,21 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if _zv_line:
         fold_caption(_zv_line, fold=False)
     var_99 = core.get('var_99')
-    if var_99 is not None and ret_1 < var_99 and last_day not in rolls:
+    if var_99 is not None and ret_1 is not None and ret_1 < var_99 and last_day not in rolls:
         st.markdown(f"⚠️ **{name} fell {abs(ret_1):.2f}% on {last_day:%d %b}**, beyond its 1-day VaR 99% of "
                     f"{var_99:.2f}% (last {core['var_days']} trading days).")
 
 
 def _raw_close(ticker, start, end):
     """Daily closes from `start` to `end` (both included), cut from the one shared download."""
-    batch = shared_download(ticker, start)
-    close = batch[ticker] if ticker in batch else pd.Series(dtype=float)
-    return _slice(settled_only(close, ticker), start, end)
+    return _slice(settled_only(_column(shared_download(ticker, start), ticker), ticker), start, end)
 
 
 def settled_only(close, ticker):
-    """`close` without its rows that are not yet a settlement (futures_row_state), for the tickers in SETTLED_ONLY;
-    unchanged for the others. _raw_close and compute_core both call it, so every figure of the page uses the same
-    rows."""
-    if ticker not in SETTLED_ONLY:
+    """`close` without its rows that are not yet a settlement (futures_row_state), for the tickers in
+    STATS_SETTLED_ONLY; unchanged for the others. _raw_close and compute_core both call it, so every figure of the
+    page uses the same rows."""
+    if ticker not in STATS_SETTLED_ONLY:
         return close
     close = close.dropna()
     while len(close) and futures_row_state(close.index[-1]) != 'close':
@@ -758,7 +846,7 @@ def rolling_vol(close):
     return simple_returns(close).rolling(VOL_DAYS, min_periods=VOL_MIN).std() * 100
 
 
-def rolling_corr(close, compare):
+def rolling_corr(close, compare, exclude=None):
     """The one definition of 30-day correlation behind every figure on the Risk and Market pages: the Pearson
     correlation of simple daily returns of `close` and `compare` over the last VOL_DAYS rows of `close`'s own
     trading days, given only when at least VOL_MIN of those rows have a return in both series. The same window
@@ -769,10 +857,38 @@ def rolling_corr(close, compare):
     run or a non-positive price of either series stays inside the window as rows without a pair: a window never
     reaches back across a suspension of the commodity itself (CARB.L in 2020-21 on the carbon page) to fill
     itself up. compute_core (the page line, the latest figure) and three_year_reference (the Market page's
-    check window) both take their 30-day correlation from here; corr_gap explains a missing latest figure."""
+    check window) both take their 30-day correlation from here; corr_gap explains a missing latest figure.
+
+    `exclude`: days left out as rows without a pair (corr_roll_days: the contract roll days of two oil futures)."""
     pairs = pd.DataFrame({'R': simple_returns(close),
                           'CR': simple_returns(compare).reindex(close.index)})
+    if exclude is not None and len(exclude):
+        pairs.loc[pairs.index.isin(exclude), 'CR'] = np.nan
     return pairs['R'].rolling(VOL_DAYS, min_periods=VOL_MIN).corr(pairs['CR'])
+
+
+# Oil futures whose continuous series switches contract on days an exchange rule gives (brent_roll_days,
+# rule_roll_days), so a correlation between two of them can leave those days out.
+_ROLL_RULE_ROOT = {"BZ=F": "BZ", "CL=F": "CL", "HO=F": "HO"}
+
+
+def corr_roll_days(ticker, compare_ticker, index, compare_index):
+    """Days left out of the correlation of two oil futures (Brent, WTI, NY Harbor ULSD): each leg's contract roll
+    days by the exchange rule (Brent: brent_roll_days; WTI and ULSD: rule_roll_days, the last trading day and the
+    day after), found on that leg's own trading days. The two series switch contract on different days (Brent
+    near the start of the month, WTI around the 20th), so a roll day's return holds the gap between two contracts
+    on one leg only: on 1 Dec 2026 Brent -0.91% (roll), WTI +4.87%. With them, the Brent-WTI 30-day correlation to
+    16 Dec 2026 was 0.89; without them 0.97 (audits r/09, r/33, r/39). Empty for any other pair."""
+    if ticker not in _ROLL_RULE_ROOT or compare_ticker not in _ROLL_RULE_ROOT or ticker == compare_ticker:
+        return pd.DatetimeIndex([])
+    days = set()
+    for t, idx in ((ticker, index), (compare_ticker, compare_index)):
+        idx = pd.DatetimeIndex(idx)
+        if not len(idx):
+            continue
+        days |= (set(pd.DatetimeIndex(brent_roll_days(idx)).normalize()) if t == "BZ=F"
+                 else set(rule_roll_days(_ROLL_RULE_ROOT[t], idx)))
+    return pd.DatetimeIndex(sorted(days))
 
 
 # ─── Core Calculations ───
@@ -807,10 +923,19 @@ def compute_core(ticker, compare_ticker, start, end):
     """
     today = _download_day()
     batch = _download_batch(ticker, min(pd.Timestamp(start).date(), _DATA_START), today)
-    raw = settled_only(batch[ticker] if ticker in batch else pd.Series(dtype=float), ticker)
+    full = _column(batch, ticker)
+    raw = settled_only(full, ticker)
     price = _slice(raw, start, end)
     price = price.mask(_stale_mask(price))
+    # The page header's prices: the live row too for WTI and Brent (STATS_SETTLED_ONLY minus SETTLED_ONLY), and
+    # prices at or below zero (WTI settled -37.63 on 20 Apr 2020), which the statistics leave out.
+    header_price = _slice(raw if ticker in SETTLED_ONLY else full, start, end)
+    header_price = header_price.mask(_stale_mask(header_price)).dropna()
     compare = load_close(compare_ticker, start, end)
+    # Contract roll days of either leg when both are oil futures: left out of every correlation of this pair.
+    _long_from = min(pd.Timestamp(start).date(), _CONTEXT_START)
+    corr_excl = corr_roll_days(ticker, compare_ticker, _slice(raw, _long_from, end).index,
+                               _raw_close(compare_ticker, _long_from, end).index)
     df = pd.DataFrame({
         'Price': price,
         'Compare': compare,
@@ -819,6 +944,8 @@ def compute_core(ticker, compare_ticker, start, end):
         'Returns': simple_returns(price),
         'Compare_Returns': simple_returns(compare),
     }).dropna(subset=['Price'])
+    if len(corr_excl):
+        df.loc[df.index.isin(corr_excl), 'Compare_Returns'] = np.nan
     has_compare = df['Compare'].notna().sum() > 30
 
     # Percentage returns are undefined across a sign change in the price level.
@@ -838,7 +965,7 @@ def compute_core(ticker, compare_ticker, start, end):
 
     # 30-day correlation of returns (not price levels, to avoid spurious correlation), on the same rows and with
     # the same window rule as the volatility (rolling_corr), then read on the days with a price.
-    own_corr = rolling_corr(price, compare)
+    own_corr = rolling_corr(price, compare, corr_excl)
     df_analysis['Rolling Correlation'] = own_corr.reindex(df_analysis.index)
 
     # The latest figure is the one of the last day with a price. When that day's 30-day window holds fewer than
@@ -851,7 +978,8 @@ def compute_core(ticker, compare_ticker, start, end):
     latest_corr = df_analysis['Rolling Correlation'].iloc[-1]
     latest_corr = None if pd.isna(latest_corr) else float(latest_corr)
     corr_window = pd.DataFrame({'R': window_returns,
-                                'CR': simple_returns(compare).reindex(window_returns.index)}).dropna()
+                                'CR': simple_returns(compare).reindex(window_returns.index)})
+    corr_window = corr_window[~corr_window.index.isin(corr_excl)].dropna()
     avg_vol = df_analysis['Volatility'].dropna().mean()
 
     returns_clean = df_analysis['Returns'].dropna()
@@ -875,7 +1003,8 @@ def compute_core(ticker, compare_ticker, start, end):
     cmp_raw = _raw_close(compare_ticker, min(pd.Timestamp(start).date(), _CONTEXT_START), end)
     cmp_mask = _stale_mask(cmp_raw)
     ref3y = three_year_reference(ref_price.mask(ref_mask), cmp_raw.mask(cmp_mask), df_analysis,
-                                 stale=(ticker, ref_mask), compare_stale=(compare_ticker, cmp_mask))
+                                 stale=(ticker, ref_mask), compare_stale=(compare_ticker, cmp_mask),
+                                 exclude=corr_excl)
 
     vol_gap = None
     if latest_vol is None:
@@ -906,6 +1035,14 @@ def compute_core(ticker, compare_ticker, start, end):
         vol_ctx=vol_context(hist_vol, vol_asof, latest_vol) if latest_vol is not None else None,
         rolls=window_rolls(ticker, batch, window_returns) if latest_vol is not None else None,
         last_download=raw.index[-1] if len(raw) else None,
+        header_price=header_price,
+        # Days in the selected range with a price at or below zero: no % return starts or ends on them.
+        nonpos_days=list(header_price.index[header_price <= 0]),
+        # Roll days left out of the correlation (corr_roll_days): in the selected range, and in the latest 30-day
+        # window, so the page can say how many.
+        corr_roll_days=[d for d in corr_excl if df_analysis.index[0] <= d <= df_analysis.index[-1]],
+        corr_window_roll_days=[d for d in corr_excl if len(window_returns) and
+                               window_returns.index[0] <= d <= window_returns.index[-1]],
     )
 
 
@@ -1025,7 +1162,7 @@ def _long_span(first, last):
     return pd.Timestamp(first) < pd.Timestamp(last) - pd.DateOffset(years=3) - pd.Timedelta(days=30)
 
 
-def three_year_reference(price, compare, fallback, stale=None, compare_stale=None):
+def three_year_reference(price, compare, fallback, stale=None, compare_stale=None, exclude=None):
     """The reference window of the Market page's statistical checks: the last CHECK_WINDOW trading days up to
     the end date of the selected range, never later. A past end date is judged against the 3 years before it,
     with no data from after it.
@@ -1051,10 +1188,10 @@ def three_year_reference(price, compare, fallback, stale=None, compare_stale=Non
     `corr_end`, `corr_long` and `corr_stale` say the same of the correlation window, which also loses the stale
     days of the comparison series (`compare_stale`). `corr_own` is True when the correlation window's first day,
     last day or number of values differs from the volatility window's (its values, not its rows), so the page
-    names it separately.
+    names it separately. `exclude`: days left out of the correlation, as in rolling_corr.
     """
     df = pd.DataFrame({'Price': price, 'R': simple_returns(price), 'V': rolling_vol(price),
-                       'C': rolling_corr(price, compare)}).dropna(subset=['Price'])
+                       'C': rolling_corr(price, compare, exclude)}).dropna(subset=['Price'])
     df = df[df['Price'] > 0]
     vol = df['V'].dropna().tail(CHECK_WINDOW)
     corr = df['C'].dropna().tail(CHECK_WINDOW)
@@ -2122,11 +2259,57 @@ CURVE_SAVED = "from the saved copy"
 
 
 @st.cache_data(ttl=3600, show_spinner="Fetching monthly futures contracts...")
+def _curve_download(symbols, start):
+    """Daily Close, High and Low of the monthly contracts `symbols` (a tuple) from `start`, as yf.download gives
+    them; an empty DataFrame if the download fails."""
+    try:
+        data = yf.download(list(symbols), start=start, progress=False)
+    except Exception as e:
+        print(f"[curve] download failed: {e!r}", flush=True)
+        return pd.DataFrame()
+    return data if data is not None else pd.DataFrame()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _hourly_bars(symbols):
+    """Yahoo's hourly Close and Volume of the last 5 days for `symbols` (a tuple): dict(close, volume) of
+    DataFrames with one column per symbol, Berlin time; empty frames if the download fails."""
+    try:
+        data = yf.download(list(symbols), period="5d", interval="1h", progress=False)
+        close, vol = data['Close'], data['Volume']
+        if isinstance(close, pd.Series):
+            close, vol = close.to_frame(symbols[0]), vol.to_frame(symbols[0])
+        close.index = close.index.tz_convert("Europe/Berlin")
+        vol.index = vol.index.tz_convert("Europe/Berlin")
+        return dict(close=close, volume=vol)
+    except Exception as e:
+        print(f"[curve] hourly download failed: {e!r}", flush=True)
+        return dict(close=pd.DataFrame(), volume=pd.DataFrame())
+
+
+def _traded_bars(hourly, sym):
+    """Hourly closes of `sym` with volume above zero: a zero-volume bar is a quote, not a trade (_bars_with_volume)."""
+    close, vol = hourly['close'], hourly['volume']
+    if sym not in close or sym not in vol:
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="Europe/Berlin"))
+    return close[sym][vol[sym] > 0].dropna()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _saved_for_curve(ticker):
+    """The saved copy (_read_saved) for the curve, read once an hour."""
+    return _read_saved(ticker)
+
+
 def forward_curve(root, n=12, today=None):
     """Latest daily closes of the next `n` monthly contracts, e.g. CLX26.NYM, CLZ26.NYM, ...
 
     Symbols are generated from the current month onwards (with spares for contracts
-    that have already expired) and downloaded in one batch. A contract is kept if
+    that have already expired) and downloaded in one batch (_curve_download). The contracts that the page
+    header's shared download (shared_download of the continuous series, _batch_contracts) also holds are taken
+    from that download, so the header and the curve show one price for one contract on one page: two downloads,
+    each cached for an hour, gave WTI Jan 27 80.59 in the header and 80.56 on the curve (audits r/21, r/38,
+    r2/45). This function is therefore not cached itself; its downloads are. A contract is kept if
       1. it has a close within the last CURVE_FRESH_DAYS trading days of the batch (the
          dates on which any contract traded), so stale contracts drop out while a
          contract that missed only the latest day stays; and
@@ -2146,7 +2329,7 @@ def forward_curve(root, n=12, today=None):
     absent. Returns a DataFrame with Contract, Delivery, Price and Last trade, sorted by
     delivery month.
     """
-    today = today or dt.date.today()
+    today = today or _download_day()
     symbols = {}
     for k in range(n + 3):
         month_index = today.month - 1 + k
@@ -2154,21 +2337,39 @@ def forward_curve(root, n=12, today=None):
         symbols[f"{root}{MONTH_CODES[month - 1]}{year % 100:02d}.NYM"] = dt.date(year, month, 1)
 
     empty = pd.DataFrame(columns=['Contract', 'Delivery', 'Price', 'Last trade', 'Last hour', 'Front since', 'Note'])
+    _from = today - dt.timedelta(days=21)
+    data = _curve_download(tuple(symbols), _from)
+    if data is not None and not data.empty and 'Close' in data:
+        closes = data['Close']
+        if isinstance(closes, pd.Series):
+            closes = closes.to_frame(list(symbols)[0])
+    else:
+        data, closes = pd.DataFrame(), pd.DataFrame(columns=list(symbols), index=pd.DatetimeIndex([]), dtype=float)
+    # The contracts the header's download also has: from that download (see the docstring).
+    _cont = next((t for t, (r, _) in CURVE_ROOTS.items() if r == root), None)
     try:
-        data = yf.download(list(symbols), start=today - dt.timedelta(days=21), progress=False)
-    except Exception:
-        return empty
-    if data is None or data.empty or 'Close' not in data:
-        return empty
-    closes = data['Close']
-    if isinstance(closes, pd.Series):
-        closes = closes.to_frame(list(symbols)[0])
+        _batch = shared_download(_cont, _DATA_START) if _cont else pd.DataFrame()
+    except Exception as e:
+        print(f"[curve] shared download not used: {e!r}", flush=True)
+        _batch = pd.DataFrame()
+    _shared = [c for c in symbols if c in _batch and _batch[c].notna().any()]
+    if _shared:
+        _b = _batch[_shared]
+        _b = _b[_b.index >= pd.Timestamp(_from)]
+        closes = closes.reindex(index=closes.index.union(_b.index),
+                                columns=list(dict.fromkeys(list(closes.columns) + _shared)))
+        # The shared download's price wherever it has the row; the curve's own only for a day it lacks (it keeps
+        # rows where the continuous series has a price, and TTF=F's row can be late while the contracts have one).
+        for c in _shared:
+            closes[c] = _b[c].reindex(closes.index).combine_first(closes[c])
     # Same rule as _raw_close: a Saturday or Sunday row is an intraday price from the
     # Sunday evening session, not a daily close.
     closes = closes[closes.index.dayofweek < 5]
 
     highs = data['High'] if 'High' in data else None
     lows = data['Low'] if 'Low' in data else None
+    _saved_to = _batch.attrs.get("saved_to") if len(_batch) else None
+    _own = data['Close'] if 'Close' in data else pd.DataFrame()
     rows = []
     for sym in closes.columns:
         s = closes[sym].dropna()
@@ -2176,15 +2377,19 @@ def forward_curve(root, n=12, today=None):
             _one = (isinstance(highs, pd.DataFrame) and isinstance(lows, pd.DataFrame)
                     and sym in highs and sym in lows and s.index[-1] in highs.index
                     and highs.loc[s.index[-1], sym] == lows.loc[s.index[-1], sym])
+            # A contract that only the saved copy behind the shared download has (TTF, see below).
+            _from_copy = (_saved_to is not None and sym in _shared and s.index[-1] <= _saved_to
+                          and not (isinstance(_own, pd.DataFrame) and sym in _own and _own[sym].notna().any()))
             rows.append({'Contract': sym, 'Delivery': symbols[sym], 'Price': float(s.iloc[-1]),
-                         'Last trade': s.index[-1], 'Note': CURVE_ONE_PRICE if _one else ""})
+                         'Last trade': s.index[-1],
+                         'Note': CURVE_SAVED if _from_copy else CURVE_ONE_PRICE if _one else ""})
     # Yahoo sometimes leaves a TTF contract out of the answer to the hosted app (Feb 27 on 4 Nov 2026 while another
     # environment had it). The saved copy keeps the contract's last price, with its date and a note.
     _saved_ticker = next((t for t, (r, _) in CURVE_ROOTS.items() if r == root and t in _SAVED_COPIES), None)
     if _saved_ticker:
         _have = {r['Contract'] for r in rows}
         try:
-            _saved = _read_saved(_saved_ticker)
+            _saved = _saved_for_curve(_saved_ticker)
             for sym in symbols:
                 if sym not in _have and sym in _saved:
                     s = _saved[sym].dropna()
@@ -2197,6 +2402,8 @@ def forward_curve(root, n=12, today=None):
         return empty
     df = pd.DataFrame(rows)
     trading_days = closes.dropna(how='all').index
+    if not len(trading_days):
+        return empty
     last_day = trading_days[-1]
     cutoff = trading_days[-min(CURVE_FRESH_DAYS, len(trading_days))]
     df = df[df['Last trade'] >= cutoff]
@@ -2229,13 +2436,12 @@ def forward_curve(root, n=12, today=None):
 
 def _front_move_since(df):
     """For each contract, how far the front month has moved since that contract's last traded hour, in %: the size
-    of the timing gap on the curve (NaN when unknown)."""
+    of the timing gap on the curve (NaN when unknown). Only bars with volume count (_traded_bars)."""
     out = [np.nan] * len(df)
     if not len(df):
         return out
     try:
-        bars = yf.download(df['Contract'].iloc[0], period="5d", interval="1h", progress=False)['Close'].squeeze().dropna()
-        bars.index = bars.index.tz_convert("Europe/Berlin")
+        bars = _traded_bars(_hourly_bars(tuple(df['Contract'])), df['Contract'].iloc[0])
         for i, h in enumerate(df['Last hour']):
             if pd.notna(h) and len(bars):
                 then = bars[bars.index <= h]
@@ -2249,19 +2455,17 @@ def _front_move_since(df):
 def _last_hours(symbols):
     """The start of the last hour each contract traded, Berlin time (NaT if Yahoo gives none). The daily rows have
     only a date, and two contracts of one date can be hours apart (TTF Dec 26 at 18:09 UTC and Jan 27 at 10:26 UTC on
-    4 Nov 2026), which looks like a curve shape."""
+    4 Nov 2026), which looks like a curve shape. Only bars with volume above zero count: Yahoo also writes
+    zero-volume quote bars (Brent Jul 27 at 03:00 Berlin on 17 Dec 2026, a contract whose last trade was on 16 Dec;
+    audit r2/49)."""
     out = pd.Series(pd.NaT, index=symbols, dtype="datetime64[ns, Europe/Berlin]")
-    try:
-        bars = yf.download(symbols, period="5d", interval="1h", progress=False)['Close']
-        if isinstance(bars, pd.Series):
-            bars = bars.to_frame(symbols[0])
-        for sym in symbols:
-            if sym in bars:
-                s = bars[sym].dropna()
-                if len(s):
-                    out[sym] = s.index[-1].tz_convert("Europe/Berlin")
-    except Exception as e:
-        print(f"[curve] hourly download failed: {e!r}", flush=True)
+    if not len(symbols):
+        return list(out)
+    hourly = _hourly_bars(tuple(symbols))
+    for sym in symbols:
+        s = _traded_bars(hourly, sym)
+        if len(s):
+            out[sym] = s.index[-1]
     return list(out)
 
 
@@ -2528,6 +2732,14 @@ TEN_DAY_SPAN = 18        # calendar days that 10 trading days may span at most, 
 SCENARIO_DAYS = 30       # a scenario window ends at the extreme close within this many trading days of its first day
 
 
+def eur_line(ticker):
+    """The euro line of the carbon ETC (CARB.L, USD on the LSE -> CARB.MI, EUR on Borsa Italiana, the same ETC), else
+    `ticker`. The book already uses it; the single-commodity carbon figures (price change, volatility, VaR) should
+    too: on 16 Dec 2026 two thirds of CARB.L's +0.24% was EUR/USD, and CARB.L had no trade on 16 of the last 30 days
+    against 2 for CARB.MI (audits r/05, r/11, r/40)."""
+    return BOOK_EUR_LINE.get(ticker, ticker)
+
+
 def quote_kind(ticker):
     """How a series' daily return becomes a euro P&L per euro of notional: 'eur', 'usd_future' or 'usd_fund'."""
     if ticker in USD_FUTURES:
@@ -2567,6 +2779,69 @@ def book_returns_panel(start, end, carbon_short, carbon_ticker):
         if close.notna().sum() > 30:
             out[name] = eur_returns(close, quote_kind(ticker), fx)
     return pd.DataFrame(out) if len(out) >= 2 else None
+
+
+MIN_ROWS = 31   # prices a series needs in the range before its returns are used (book_returns_panel, compute_core)
+
+
+def series_status(ticker, start, end):
+    """Why a series has too few prices for a page, so the page can say so instead of failing or dropping it.
+    dict(state, rows, first, last): `rows` prices from `start` to `end`; `first` and `last` the first and last
+    price of the whole download (None when there is none). `state`:
+      'failed'  Yahoo Finance returned no prices for the ticker (download failed or empty);
+      'after'   the series' first price is after `end` (EU Carbon ETC before 1 Sep 2021);
+      'before'  its last price is before `start`;
+      'short'   fewer than MIN_ROWS prices from `start` to `end` (a short or reversed range);
+      'ok'      otherwise."""
+    allp = _column(shared_download(ticker, start), ticker).dropna()
+    rows = int(load_close(ticker, start, end).notna().sum()) if len(allp) else 0
+    first = allp.index[0] if len(allp) else None
+    last = allp.index[-1] if len(allp) else None
+    if not len(allp):
+        state = 'failed'
+    elif first > pd.Timestamp(end):
+        state = 'after'
+    elif last < pd.Timestamp(start):
+        state = 'before'
+    elif rows < MIN_ROWS:
+        state = 'short'
+    else:
+        state = 'ok'
+    return dict(state=state, rows=rows, first=first, last=last)
+
+
+def status_reason(st_):
+    """series_status in a few words, for a page line: 'Yahoo Finance returned no prices', 'no prices before
+    02 Sep 2021', 'no prices after 05 Jan 2026', 'only 12 prices in the selected range', or ''."""
+    return {'failed': "Yahoo Finance returned no prices",
+            'after': f"no prices before {st_['first']:%d %b %Y}" if st_['first'] is not None else "",
+            'before': f"no prices after {st_['last']:%d %b %Y}" if st_['last'] is not None else "",
+            'short': f"only {st_['rows']} prices in the selected range",
+            'ok': ""}[st_['state']]
+
+
+def missing_book_legs(start, end, positions, carbon_short, carbon_ticker):
+    """The held legs that book_returns_panel cannot use, so the page can name them instead of dropping them
+    silently (r2/43 #2: with BZ=F empty, the Brent position left the book and the page still said WITHIN LIMIT).
+    `positions` maps the book's names (book_panel_tickers) to € notionals; legs at zero are not checked.
+    A list of dict(name, ticker, position, reason), in the book's order; empty when every held leg has data. A
+    USD leg also needs EUR/USD (FX_TICKER); without it every USD leg is listed with that reason."""
+    tickers = book_panel_tickers(carbon_short, carbon_ticker)
+    fx_ok = load_close(FX_TICKER, start, end).notna().sum() >= 30
+    out = []
+    for name, ticker in tickers.items():
+        pos = float(positions.get(name, 0.0) or 0.0)
+        if not pos:
+            continue
+        stt = series_status(ticker, start, end)
+        if load_close(ticker, start, end).notna().sum() <= 30:
+            reason = status_reason(stt) or f"only {stt['rows']} prices in the selected range"
+        elif quote_kind(ticker) != "eur" and not fx_ok:
+            reason = f"no EUR/USD rate ({FX_TICKER}) to convert it to euros"
+        else:
+            continue
+        out.append(dict(name=name, ticker=ticker, position=pos, reason=reason))
+    return out
 
 
 def long_close(ticker, end):
