@@ -46,7 +46,7 @@ _on_power = pg.title == "Power"
 
 with st.sidebar:
     st.title("Settings")
-    st.selectbox("Select Commodity", list(commodities.keys()), key="commodity", disabled=_on_power,
+    st.selectbox("Select Commodity", [k for k in commodities if k not in common.RETIRED], key="commodity", disabled=_on_power,
                  help="Used by the Risk and Market pages. The Power page always shows German power, TTF and EUA.")
     if _on_power:
         st.caption("Not used on this page: it always shows German power, TTF and EUA.")

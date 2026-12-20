@@ -125,6 +125,10 @@ def carbon_fallback_line(carbon):
 OIL_BARREL_TERMS = ['a barrel', 'per barrel', 'barrels a day', 'barrels per day', 'bpd']
 
 
+# Commodities kept in build_commodities for their helpers and tests but not offered on the pages.
+RETIRED = ("Copper (COMEX)",)
+
+
 def build_commodities(carbon):
     """Commodity definitions. The carbon entry follows whichever benchmark resolved."""
     return {
@@ -190,6 +194,9 @@ def build_commodities(carbon):
         },
         # COMEX copper (HG=F), $/lb. Not LME copper: LME prices may not be shown on a public website without an LME
         # licence (LME data distribution page, read 16 Dec 2026).
+        # Retired from the selector on 21 Dec 2026: on this platform copper had no question of its own to answer (its
+        # real story, the US tariff and the COMEX premium over LME, needs LME prices, which may not be shown
+        # publicly). The entry stays so its helpers and tests keep working; RETIRED keeps it off the pages.
         "Copper (COMEX)": {
             "ticker": "HG=F",
             "unit": "$/lb",
@@ -244,6 +251,8 @@ def context(warn_carbon=True):
     carbon = resolve_carbon_benchmark()
     commodities = build_commodities(carbon)
     name = st.session_state.get("commodity")
+    if name in RETIRED:
+        name = None
     if name not in commodities and name in {c["name"] for c in CARBON_CANDIDATES}:
         name = carbon["name"]
     if name not in commodities:

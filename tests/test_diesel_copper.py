@@ -201,3 +201,9 @@ def test_exception_cluster_text():
     for d in ["2026-01-05", "2026-04-06", "2026-07-06", "2026-10-05"]:
         bt3.loc[d, "Exc95"] = True
     assert ns["_exception_cluster"](bt3, "Exc95") == ""
+
+
+def test_copper_is_off_the_selector():
+    import pathlib
+    assert "Copper (COMEX)" in common.RETIRED
+    assert "common.RETIRED" in (pathlib.Path(__file__).resolve().parents[1] / "app.py").read_text()
