@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .streamlit/secrets.toml
+data/news_last_good.json
+data/news_last_good.tmp
