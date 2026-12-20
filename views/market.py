@@ -1,4 +1,4 @@
-"""Market page: country exposure, recent headlines, statistical checks and an AI summary.
+"""Market page: is this week's move unusual, what to watch, the statistical checks, headlines and who is exposed.
 
 Designed with data and analytics firms in mind.
 """
@@ -17,7 +17,7 @@ import streamlit as st
 import common
 import news_data
 from country_data import (EU27, MODES, available_years, dependency_key, is_provisional, load_country_data,
-                          measure_column, mentions_country)
+                          measure_column)
 
 ctx = common.context()
 selected_commodity = ctx.selected_commodity
@@ -46,6 +46,10 @@ AI_MODEL = "claude-sonnet-5-5"       # Anthropic model ID of the AI interpretati
 AI_MAX_TOKENS = 600                  # the summary is under 100 words
 with st.sidebar.expander("Methodology: Market page"):
     st.markdown("""
+    - **Answer at the top**: the price and the 1-day and 5-day changes of the price block, judged by the change
+      checks below. A dated event from the Risk page's event list is named when one falls in the 5 days judged;
+      the page states no other reason for a move. "To watch" is one hand-checked line with its date and source,
+      hidden after its last day and for an end date in the past.
     - **Country exposure**: Eurostat data only (nrg_ind_id, nrg_bal_c, nrg_ind_ren,
       env_air_gge, nama_10_gdp), no hand-entered value and no composite score. For gas
       and oil, countries are ranked by net imports of that fuel as a share of all their
@@ -105,8 +109,6 @@ with st.sidebar.expander("Methodology: Market page"):
     """)
 
 st.title("Market Intelligence")
-st.markdown(f"{'Country exposure, recent' if dependency_key(selected_commodity) else 'Recent'} headlines and "
-            f"statistical checks for **{selected_commodity}**")
 
 if "TTF=F" in (commodity['ticker'], ctx.compare_ticker):
     common.show_saved_copy_note(start_date)
@@ -115,9 +117,19 @@ if core is None:
     st.warning("Please select a longer time range (at least 30 days of data required).")
     st.stop()
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
-common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date, start_date)
+# The page's answer comes first: the price, whether this week's move is unusual, a dated event when there is one,
+# and what to watch. It is written into this box once the figures below are computed.
+conclusion_box = st.container()
+_header = common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date,
+                                   start_date)
 if ctx.is_carbon:
-    common.fold_caption(f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}", fold=False)
+    _cn = f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}"
+    if ctx.carbon['ticker'] == "CARB.L":
+        # The point a reader needs in view; the full note (ETC share price, roll yield, fees, inception) is the tooltip.
+        st.caption(f"Carbon benchmark: **{ctx.carbon['name']}**, an ETC that tracks ICE EUA futures. Its price is in "
+                   "USD, not €/t, so its moves include EUR/USD.", help=_cn)
+    else:
+        common.fold_caption(_cn, fold=False)
 
 df_analysis = core['df_analysis']
 latest_vol, avg_vol = core['latest_vol'], core['avg_vol']
@@ -206,10 +218,14 @@ def unusual_sentence(c1, c5, span):
         return ""
     fired = [lbl for lbl, c in named if c['fires']]
     verdict = ("No." if not fired else "Yes, both." if len(fired) == 2 else f"Yes, the {fired[0]} change.")
-    body = ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) is at {rank_words(c)} of {lbl} changes"
+    def _at(c):
+        w = rank_words(c)
+        return f"is {w}" if w.startswith(("below", "above")) else f"is at {w}"
+    body = ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) {_at(c)} of {lbl} changes"
                      for lbl, c in named) + f" over {span}."
+    bands = ", ".join(f"a {lbl} change below {c['lo']:.2f}% or above {c['hi']:+.2f}%" for lbl, c in named)
     return (f"**Is this move unusual? {verdict}** {body[0].upper()}{body[1:]} Unusual here means beyond the "
-            f"{MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile.")
+            f"{MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile: {bands}.")
 
 
 def garch_is_flat(g, min_alpha=0.01):
@@ -251,11 +267,33 @@ _last5 = (_hm['ret_5'] if _same_day and not _hm.get('roll_5') else
 chk1 = change_check(_ch1, _last1, _count_from, MOVE_LO_PCT, MOVE_HI_PCT)
 chk5 = change_check(_ch5, _last5, _count_from, MOVE_LO_PCT, MOVE_HI_PCT) if len(_ch5) >= 250 else None
 _unusual = unusual_sentence(chk1, chk5, _ref_span)
-if _unusual:
-    st.markdown(_unusual)
-# "To watch", right under the price: a dated line that does not depend on the news feed (common.WATCH).
-if common.watch_line(commodity['ticker']):
-    common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
+# A dated event of the Risk page's list in the 5 days judged: the only "why" the page states as fact.
+_ev5 = [(d, EVENTS[d]) for d in ref3y['rets'].index[-5:].normalize() if d in EVENTS]
+_why = f" Dated event in these 5 days, {_ev5[-1][0]:%d %b}: {_ev5[-1][1]}." if _ev5 else ""
+# The judged changes are of another day than the price block when the checks stop at the last settlement.
+_judged_day = ("" if _same_day or not _unusual else f" The checks judge the changes to {pd.Timestamp(ref3y['end']):%d %b}, "
+               "the last day the statistics use.")
+_price_lead = ""
+if _header is not None:
+    _tk = commodity['ticker']
+    # The unit and decimals of the price block (common.show_price_header).
+    _u = (commodity['unit'] if _tk in common.CURVE_ROOTS or _tk in common.SETTLED_ONLY
+          else "EUR" if _tk.endswith(".MI") else "USD")
+    _price_lead = (f"{selected_commodity}: {_header['last']:.{common.PRICE_DECIMALS.get(_tk, 2)}f} {_u} "
+                   f"({pd.Timestamp(_header['day']):%d %b}).")
+# "To watch": a dated, sourced line that does not depend on the news feed (common.WATCH). For TTF, WTI and diesel it
+# also holds the one fundamental figure the page has (EU gas storage, EIA crude and distillate stocks).
+# Not shown for an end date in the past: the line is checked today, so it would sit next to older prices.
+_watch = "" if _past_end else common.watch_line(commodity['ticker'])
+with conclusion_box:
+    # One bold lead: the price, then the question and its answer ("**...: 71.69 €/MWh (18 Dec). Is this move
+    # unusual? No.** The 1-day change ...").
+    if _unusual:
+        st.markdown((f"**{_price_lead} {_unusual[2:]}" if _price_lead else _unusual) + _judged_day + _why)
+    elif _price_lead:
+        st.markdown(f"**{_price_lead}**" + _why)
+    if _watch:
+        st.markdown(_watch.replace("To watch", "**To watch**", 1).replace("$", "\\$"))
 
 # ─── Escaping headline text ───
 # Headlines are scraped text. Two dollar signs in one headline ("erase $1 trillion ... to $110")
@@ -595,294 +633,7 @@ def headline_list_md(rows):
     return "\n".join(out)
 
 
-# ─── Section 1: European country exposure ───
-country_mode = dependency_key(selected_commodity)
-cr_df = pd.DataFrame()   # stays empty for copper (no country section), so the export skips it
-country_news_box = None  # the country headlines' place on the page, filled at the end
-if country_mode is None:
-    st.caption("No country exposure for copper: Eurostat's energy balances do not cover metals.")
-else:
-    M = MODES[country_mode]
-    mcol = measure_column(country_mode)
-    country_df, country_failed, country_updated = load_country_data()
-    country_years = available_years(country_df, country_mode)
-
-    st.subheader("European Country Exposure")
-    st.write(f"**{M['question']}**")
-    if commodity['ticker'] == "HO=F":
-        st.caption("This table is dependency on crude oil and all oil products together, not on diesel alone.")
-    if country_failed:
-        st.warning("Eurostat could not be reached for: " + ", ".join(country_failed)
-                   + ". Countries without those inputs are not ranked.")
-
-    cr_df = pd.DataFrame()
-    if not country_years:
-        st.warning("Eurostat has no complete year for this measure right now, so the country table is not shown.")
-    else:
-        if len(country_years) > 1:
-            selected_year = st.slider("Select Year", min_value=country_years[0], max_value=country_years[-1],
-                                      value=country_years[-1], step=1)
-        else:
-            selected_year = country_years[0]
-        common.fold_caption(f"Years {country_years[0]} to {country_years[-1]}: every year from {country_years[0]} for which "
-                   "Eurostat publishes the EU-27 value of this measure. Last Eurostat updates: "
-                   + ", ".join(f"{k} {v}" for k, v in country_updated.items() if v) + ". (p): Eurostat flags the "
-                   "value as provisional; a measure computed from a provisional input is marked too, and a country "
-                   "marked (p) has a provisional ranking measure.")
-        if _past_end:
-            common.fold_caption("Eurostat annual data; the year is chosen above and does not follow the end date."
-                       if len(country_years) > 1 else
-                       f"Eurostat annual data for {selected_year}, the only year available; it does not follow the end "
-                       "date.")
-
-        yr_df = country_df[country_df['Year'] == selected_year]
-        eu = yr_df[yr_df['Country'] == EU27].iloc[0]
-        countries_yr = yr_df[yr_df['Country'] != EU27]
-        ranked = countries_yr[countries_yr[mcol].notna()].sort_values(mcol, ascending=False).reset_index(drop=True)
-        not_ranked = countries_yr.loc[countries_yr[mcol].isna(), 'Country'].tolist()
-        n_ranked = len(ranked)
-
-        if country_mode in ('gas', 'oil'):
-            fuel = country_mode
-            cols = {
-                'Country': ranked['Country'],
-                M['measure']: ranked[f'{fuel}_exposure'],
-                M['share']: ranked[f'{fuel}_share'],
-                M['dep']: ranked[f'dep_{fuel}'],
-                'Total energy import dependency (%)': ranked['dep_total'],
-                'Renewable share (%)': ranked['ren'],
-            }
-            st.markdown(
-                f"Ranked by **net {fuel} imports as a share of all energy** = {fuel} share of gross available "
-                f"energy × {fuel} import dependency. EU-27 {selected_year}: {fuel} is "
-                f"**{eu[f'{fuel}_share']:.1f}%** of gross available energy, **{eu[f'dep_{fuel}']:.1f}%** of it "
-                f"is imported (net), so net {fuel} imports are **{eu[f'{fuel}_exposure']:.1f}%** of all energy.")
-            # The sign rule stays visible: without it Norway's -2622% or a 0 for Romania reads as an error.
-            common.fold_caption("Dependency is shown as published: below 0% means a net exporter, above 100% means imports "
-                                "also refilled stocks. In the product a net exporter counts as 0.", fold=False)
-            common.fold_caption(
-                f"Gross available energy is all energy a country has available (production + imports − exports "
-                f"+ stock changes), from Eurostat nrg_bal_c in ktoe; import dependency is Eurostat nrg_ind_id "
-                f"(net imports ÷ gross available energy of that fuel; Eurostat's fuel label: \"{M['fuel']}\"). "
-                f"The product of share and dependency tells how much of a country's total "
-                f"energy supply is {fuel} bought abroad, so a country that imports all its {fuel} but uses little "
-                f"of it ranks low.")
-            if fuel == 'gas':
-                common.fold_caption("**Not included:** gas storage levels (EU filling targets under Regulation (EU) 2022/1032 as amended), how "
-                           "concentrated imports are by supplier, LNG import capacity, pipeline routes, and how "
-                           "gas use splits between power, industry and heating. A country can rank high here and "
-                           "still be well protected by storage or diverse suppliers.")
-            else:
-                # Shown whole: without it the top of the oil table (Malta) reads as an error (16 Dec 2026 audit:
-                # about 80% of Malta's gross available oil is international maritime bunkers).
-                common.fold_caption("Gross available energy includes fuel sold to ships on international routes "
-                           "(maritime bunkers), so bunkering hubs such as Malta, the Netherlands and Belgium rank "
-                           "high: about 80% of Malta's oil is ship fuel.", fold=False)
-                common.fold_caption("**Not included:** emergency oil stocks (EU Directive 2009/119/EC; net-importing IEA members "
-                           "also hold 90 days of net imports), supplier "
-                           "concentration and refinery capacity.")
-        else:
-            cols = {
-                'Country': ranked['Country'],
-                M['measure']: ranked['ghg_int'],
-                'Renewable share (%)': ranked['ren'],
-            }
-            st.markdown(
-                f"Ranked by **greenhouse-gas emissions per million euro of GDP at 2020 prices**. "
-                f"EU-27 {selected_year}: **{eu['ghg_int']:.0f} tCO2e per M€**.")
-            common.fold_caption(
-                "What it measures: total greenhouse-gas emissions excluding land use and the memo items "
-                "(international aviation and maritime bunkers) (Eurostat env_air_gge, TOTX4_MEMO) divided by GDP in chain-linked volumes (nama_10_gdp, CLV20_MEUR), so a fall over "
-                "time is a fall in emissions per unit of real output, not an effect of inflation. Levels across "
-                "countries are converted at 2020 exchange rates, not purchasing power, which makes lower-income "
-                "economies look more intensive. Renewable share of gross final energy consumption: nrg_ind_ren. "
-                "**Not included:** which emissions are covered by the EU ETS and so priced by EUAs (power, industry, "
-                "aviation, maritime), free allocation and carbon leakage. A broad indicator of how carbon-intensive "
-                "an economy is, not the cost of EUAs to it.")
-
-        # Display column -> load_country_data column, for the provisional flags.
-        _col_source = {M['measure']: mcol, 'Renewable share (%)': 'ren',
-                       'Total energy import dependency (%)': 'dep_total'}
-        if country_mode in ('gas', 'oil'):
-            _col_source.update({M['share']: f'{country_mode}_share', M['dep']: f'dep_{country_mode}'})
-        cr_df = pd.DataFrame(cols)
-        cr_df.index = cr_df.index + 1   # rank
-        cr_df.index.name = 'Rank'
-        if not_ranked:
-            common.fold_caption(f"Not ranked for {selected_year} (Eurostat has no value for at least one input of the "
-                       "measure): " + ", ".join(not_ranked) + ".")
-
-        if cr_df.empty:
-            st.warning("No country has the Eurostat inputs for this year.")
-        else:
-            cr_col1, cr_col2 = st.columns([2, 1])
-            with cr_col1:
-                st.write(f"**{M['measure']}, {selected_year}: all {n_ranked} countries with data**")
-                col_cfg = {M['measure']: st.column_config.ProgressColumn(
-                    M['measure'], format="%.1f", min_value=0.0, max_value=float(cr_df[M['measure']].max()))}
-                # A value Eurostat does not publish (e.g. Turkey's renewable share) shows as "n/a", as in
-                # the detail table; the columns stay numeric, so sorting still works.
-                _num_cols = [c for c in cr_df.columns if c not in ('Country', M['measure'])]
-                cr_df[_num_cols] = cr_df[_num_cols].apply(pd.to_numeric, errors='coerce')
-                cr_view = cr_df.style.format("{:.1f}", subset=_num_cols + [M['measure']], na_rep="n/a")
-                # Provisional values (Eurostat flag "p") get "(p)" in the display only: the cells stay numeric,
-                # so sorting, the ranking and the CSV are unchanged. The ranking column is a progress bar, whose
-                # number format overrides the styler, so its flag is shown next to the country name.
-                for _c in _num_cols + ['Country']:
-                    _src = _col_source[M['measure'] if _c == 'Country' else _c]
-                    _rows = [i for i, (_, r) in zip(cr_df.index, ranked.iterrows()) if is_provisional(r, _src)]
-                    if _rows:
-                        cr_view = cr_view.format("{} (p)" if _c == 'Country' else "{:.1f} (p)",
-                                                 subset=pd.IndexSlice[_rows, [_c]], na_rep="n/a")
-                # Tall enough to show every country without scrolling (35 px per row plus the header).
-                # placeholder: Streamlit ignores the styler's na_rep for an empty number cell and writes "None".
-                st.dataframe(cr_view, width="stretch", height=(len(cr_df) + 1) * 35 + 3, column_config=col_cfg,
-                             placeholder="n/a")
-                if ctx.is_carbon:
-                    # Which countries EUAs cover (European Commission, About the EU ETS, read 2026-10-23).
-                    _outside = [c for c in ("Turkey", "Switzerland", "United Kingdom") if c in set(cr_df['Country'])]
-                    if _outside:
-                        common.fold_caption("The EU ETS covers the EU-27, Iceland, Liechtenstein and Norway; "
-                                   + (", ".join(_outside[:-1]) + " and " + _outside[-1] if len(_outside) > 1 else _outside[0])
-                                   + (" is" if len(_outside) == 1 else " are")
-                                   + " not in it (Switzerland has its own ETS, linked to the EU ETS since 2020).")
-
-            with cr_col2:
-                # Alphabetical options; the default is Germany, the EU's largest gas and oil importer and its largest
-                # emitter, on every page (the top of the oil table is Malta, a bunkering hub, and of the carbon
-                # table Turkey, outside the EU ETS). It does not change with the year slider.
-                _options = sorted(cr_df['Country'])
-                selected_country = st.selectbox("Select Country for Detail", _options,
-                                                index=_options.index(DEFAULT_COUNTRY)
-                                                if DEFAULT_COUNTRY in _options else 0)
-                row = ranked[ranked['Country'] == selected_country].iloc[0]
-                rank = int(cr_df.index[cr_df['Country'] == selected_country][0])
-                st.markdown(f"### {selected_country} ({selected_year})")
-                _p = " (p)" if is_provisional(row, mcol) else ""
-                st.metric(M['measure'], f"{row[mcol]:.1f}{_p}", help=f"Rank {rank} of {n_ranked}; EU-27 "
-                          f"{eu[mcol]:.1f}{' (p)' if is_provisional(eu, mcol) else ''}."
-                          + (" (p): provisional in Eurostat." if _p else ""))
-                common.fold_caption(f"Rank {rank} of {n_ranked} countries with data.")
-
-                def _fmt(col, f="{:.1f}"):
-                    v = row[col]
-                    if v is None or pd.isna(v):
-                        return "n/a"
-                    return f.format(v) + (" (p)" if is_provisional(row, col) else "")
-                if country_mode in ('gas', 'oil'):
-                    fuel = country_mode
-                    detail_rows = [
-                        (M['share'], _fmt(f'{fuel}_share')),
-                        (M['dep'], _fmt(f'dep_{fuel}')),
-                        (f"Gross available {fuel} (ktoe)", _fmt(f'gae_{fuel}', "{:,.0f}")),
-                        ("Gross available energy, all (ktoe)", _fmt('gae_total', "{:,.0f}")),
-                        ("Total energy import dependency (%)", _fmt('dep_total')),
-                        ("Renewable share (%)", _fmt('ren')),
-                    ]
-                else:
-                    detail_rows = [
-                        ("GHG emissions excl. LULUCF (kt CO2e)", _fmt('ghg', "{:,.0f}")),
-                        ("GDP, 2020 prices (M€)", _fmt('gdp_clv', "{:,.0f}")),
-                        ("Renewable share (%)", _fmt('ren')),
-                    ]
-                # A two-column table wraps inside the narrow panel, where side-by-side metrics overlap.
-                st.markdown("| Eurostat input | Value |\n|---|---:|\n"
-                            + "\n".join(f"| {k} | {v} |" for k, v in detail_rows))
-
-            # Bar chart of every ranked country, shaded by the measure itself.
-            fig_cr, ax_cr = plt.subplots(figsize=(14, max(4, 0.28 * n_ranked + 1)))
-            vals = cr_df[M['measure']].astype(float)
-            shade = plt.cm.Blues(0.3 + 0.7 * vals / vals.max()) if vals.max() > 0 else 'steelblue'
-            ax_cr.barh(range(n_ranked), vals, color=shade, height=0.7)
-            ax_cr.set_yticks(range(n_ranked))
-            ax_cr.set_yticklabels([c + (" (p)" if is_provisional(r, mcol) else "")
-                                   for c, (_, r) in zip(cr_df['Country'], ranked.iterrows())], fontsize=9)
-            ax_cr.axvline(x=eu[mcol], color='black', linewidth=1, linestyle='--', alpha=0.6,
-                          label=f'EU-27: {eu[mcol]:.1f}')
-            ax_cr.set_xlabel(M['measure'])
-            ax_cr.set_title(f'{M["measure"]}, {selected_year} (Eurostat, all {n_ranked} countries with data)')
-            ax_cr.legend(fontsize=8, loc='lower right')
-            ax_cr.invert_yaxis()
-            plt.tight_layout()
-            st.pyplot(fig_cr)
-
-            # The same Eurostat inputs for the selected country over every available year.
-            trend = (country_df[(country_df['Country'] == selected_country)
-                                & country_df['Year'].isin(country_years)]
-                     .sort_values('Year').set_index('Year'))
-            trend = trend.drop(columns=['Country']).apply(pd.to_numeric, errors='coerce')
-            st.write(f"**{selected_country}: inputs over time, {country_years[0]} to {country_years[-1]}**")
-
-            def _has(*cols):
-                return any(pd.to_numeric(trend[c], errors='coerce').notna().any() for c in cols)
-
-            def _draw_mix(ax):
-                fuel = country_mode
-                ax.plot(trend.index, trend[f'{fuel}_share'], 'o-', color='steelblue', label=M['share'])
-                ax.plot(trend.index, trend[f'{fuel}_exposure'], 's-', color='navy', label=M['measure'])
-                ax.set_ylabel('% of gross available energy')
-                ax.set_title(f'{selected_country}: {fuel} in the energy mix')
-                ax.legend(fontsize=8)
-
-            def _draw_dep(ax):
-                fuel = country_mode
-                ax.plot(trend.index, trend[f'dep_{fuel}'], 'o-', color='gray', label=M['dep'])
-                ax.axhline(100, color='black', linewidth=0.5, linestyle=':')
-                ax.set_ylabel(f'% of gross available {fuel}')
-                ax.set_title(f'{selected_country}: {fuel} import dependency (as published)')
-
-            def _draw_int(ax):
-                ax.bar(trend.index, trend['ghg_int'], color='gray', alpha=0.7)
-                ax.set_ylabel('tCO2e per M€ GDP (2020 prices)')
-                ax.set_title(f'{selected_country}: greenhouse-gas intensity of GDP')
-
-            def _draw_ren(ax):
-                ax.plot(trend.index, trend['ren'], 'o-', color='steelblue')
-                ax.set_ylabel('% of gross final energy consumption')
-                ax.set_title(f'{selected_country}: renewable share')
-
-            # (draw function, columns it needs, what is missing when it has no data)
-            if country_mode in ('gas', 'oil'):
-                _panels = [(_draw_mix, (f'{country_mode}_share', f'{country_mode}_exposure'),
-                            f"{country_mode} share of gross available energy (nrg_bal_c)"),
-                           (_draw_dep, (f'dep_{country_mode}',), f"{country_mode} import dependency (nrg_ind_id)")]
-            else:
-                _panels = [(_draw_int, ('ghg_int',), "greenhouse-gas intensity (env_air_gge, nama_10_gdp)"),
-                           (_draw_ren, ('ren',), "renewable share (nrg_ind_ren)")]
-            _drawn = [p for p in _panels if _has(*p[1])]
-            _missing = [p[2] for p in _panels if not _has(*p[1])]
-            if _drawn:
-                fig_tcr, _axes = plt.subplots(1, len(_drawn), figsize=(14 if len(_drawn) == 2 else 7, 3.5),
-                                              squeeze=False)
-                for (draw, _, _), ax in zip(_drawn, _axes[0]):
-                    draw(ax)
-                    ax.set_xticks(country_years)
-                plt.tight_layout()
-                st.pyplot(fig_tcr)
-            if _missing:
-                common.fold_caption(f"Eurostat publishes no {' or '.join(_missing)} for {selected_country} in "
-                           f"{country_years[0]} to {country_years[-1]}, so no trend is drawn for it.")
-
-            # Per-country headlines: filled at the end of the page (render_country_news), so the statistical checks
-            # below do not wait for GDELT.
-            st.write(f"**{selected_country}: recent energy headlines**")
-            country_news_box = st.container()
-            country_news_wait = country_news_box.empty()
-            country_news_wait.caption("Loading headlines...")
-
-
-# ─── Section 2: Recent headlines ───
-st.subheader("Recent Headlines")
-st.write(f"{selected_commodity}-related headlines from the last {NEWS_DAYS} days, newest first. They are listed "
-         "for context and not scored: the tone of a headline's wording says little about the price.")
-# Filled at the end of the page (render_recent_news): GDELT can take 10 seconds or more to answer, and the checks
-# below must not wait for it (17 Dec 2026: the Market page took 126 seconds to finish, mostly waiting for GDELT).
-news_box = st.container()
-news_wait = news_box.empty()
-news_wait.caption("Loading headlines...")
-
-
-# ─── Section 3: Statistical checks ───
+# ─── Section 2: Statistical checks ───
 _asof = df_analysis.index[-1]
 # Every threshold, percentile, count of days fired and the GARCH reference come from ref3y: the 3 years up to
 # the end date, from compute_core's download (no second download, nothing after the end date).
@@ -895,17 +646,20 @@ _stale_after = [(a, b) for a, b in common.stale_periods(commodity['ticker'], sta
 _stale_stop = (f" {commodity['ticker']} prices from {_stale_after[0][0]:%d %b %Y} are excluded as stale, so the checks "
                f"stop at {_asof:%d %b %Y}." if _stale_after else "")
 st.subheader("Statistical Checks")
-st.write(f"Each check compares {_asof:%d %b %Y}, the last trading day with a price in the selected range, with this "
-         f"commodity's own {ref3y_span} up to that day, and counts the days it fired in {_count_span}.{_stale_stop}")
+# One visible sentence with the answer (and a box for each check that fires); the table, earlier large moves and
+# the method are in the expander below it.
+checks_summary_box = st.container()
+checks_detail = st.expander("All checks: table, earlier large moves, method")
 
 # The same volatility statement as the Risk page (common.vol_summary): references that do not roll with the
 # market, next to the 3-year checks below.
 _vs = common.vol_summary(core, name=selected_commodity, with_roll=True, past_end=_past_end)
-st.markdown(f"**{_vs['headline']}**" + (f"  \n{_vs['headline2']}" if _vs['headline2'] else ""))
-# The roll days the heading points to, in one line (the same line as the Risk page, common.roll_line).
-_roll_line = common.roll_line(commodity['ticker'], core.get('rolls'))
-if _roll_line:
-    common.fold_caption(_roll_line)
+with checks_detail:
+    st.markdown(f"**{_vs['headline']}**" + (f"  \n{_vs['headline2']}" if _vs['headline2'] else ""))
+    # The roll days the heading points to, in one line (the same line as the Risk page, common.roll_line).
+    _roll_line = common.roll_line(commodity['ticker'], core.get('rolls'))
+    if _roll_line:
+        common.fold_caption(_roll_line)
 
 
 def garch_10d_path(g):
@@ -981,7 +735,7 @@ def garch_fit_sentence():
     a, b, n = garch_returns.index[0], garch_returns.index[-1], len(garch_returns)
     if a.normalize() == pd.Timestamp(ref['start']).normalize() and b.normalize() == _ref_end.normalize():
         out = (f"The GARCH model behind the forecast check is fitted on the {n} daily returns from {a:%d %b %Y} to "
-               f"{b:%d %b %Y}, the window of its reference, the {ref_short} average 30-day volatility.")
+               f"{b:%d %b %Y}, the same window as the {ref_short} average 30-day volatility it is compared with.")
     else:
         out = (f"The GARCH model behind the forecast check is fitted on {n} daily returns ({a:%d %b %Y} to "
                f"{b:%d %b %Y}); its reference, the average 30-day volatility, covers {ref_source}.")
@@ -1178,27 +932,59 @@ check_tbl = pd.DataFrame(checks, columns=['Check', 'Fires when', 'Latest', 'Fire
                                           + (', fewer where roll days are excluded' if IS_BRENT and len(brent_rolls) else '')
                                           + ')'])
 check_tbl['Fires now'] = check_tbl['Fires now'].map(lambda v: 'n/a' if v is None else 'Yes' if v else 'No')
-st.dataframe(check_tbl, hide_index=True, width="stretch")
 
-if anomalies:
-    for a in anomalies:
-        level = a['level']
-        if 'WARNING' in level:
-            bg, border = '#fffbe6', '#ffaa00'
-        elif 'WATCH' in level:
-            bg, border = '#f0f4ff', '#4488ff'
-        else:
-            bg, border = '#f4f4f4', '#999999'
-        st.markdown(
-            f"<div style='background:{bg}; border-left:4px solid {border}; color:#222; "
-            f"padding:10px 14px; margin:6px 0; border-radius:4px;'>"
-            f"<strong>{a['level']}: {a['type']}</strong><br>"
-            f"<span style='font-size:0.9em'>{a['detail']}</span></div>",
-            unsafe_allow_html=True
-        )
-else:
-    st.info(f"None of the {len(checks)} checks fires on the latest data. They cover only volatility, the GARCH "
-            "forecast, one correlation and daily losses; they say nothing about supply, storage, positions or news.")
+
+def anomaly_box(a):
+    """One check's box: amber for a warning, blue for a watch, grey for a note."""
+    level = a['level']
+    if 'WARNING' in level:
+        bg, border = '#fffbe6', '#ffaa00'
+    elif 'WATCH' in level:
+        bg, border = '#f0f4ff', '#4488ff'
+    else:
+        bg, border = '#f4f4f4', '#999999'
+    st.markdown(
+        f"<div style='background:{bg}; border-left:4px solid {border}; color:#222; "
+        f"padding:10px 14px; margin:6px 0; border-radius:4px;'>"
+        f"<strong>{a['level']}: {a['type']}</strong><br>"
+        f"<span style='font-size:0.9em'>{a['detail']}</span></div>",
+        unsafe_allow_html=True
+    )
+
+
+def _ann(x):
+    """Annualised volatility in whole percent, for the one-sentence answer (the table gives the daily figure too)."""
+    return f"{x * common.ANNUAL:.0f}%"
+
+
+# The answer of the section in one visible sentence; a box for each check that fires on the latest day.
+_fired = [c[0] for c in checks if c[3]]
+_na = [c[0] for c in checks if c[3] is None]
+_na_txt = f" No latest value for: {', '.join(_na)}." if _na else ""
+with checks_summary_box:
+    if _fired:
+        st.markdown(f"**{len(_fired)} of the {len(checks)} checks fire{'s' if len(_fired) == 1 else ''} on "
+                    f"{_asof:%d %b %Y}: {', '.join(_fired)}.** Each compares the latest day with the "
+                    f"{ref3y_span} to that day.{_na_txt}")
+        for a in anomalies:
+            if not a.get('past'):
+                anomaly_box(a)
+    else:
+        _judged = {c[0]: c[3] is not None for c in checks}
+        _parts = ([("the GARCH forecast")] if _judged.get("GARCH forecast high") else []) \
+            + ([f"the correlation with {compare_label}"] if _judged.get(f"Correlation with {compare_label}") else []) \
+            + ([{(True, True): "the 1-day and 5-day changes", (True, False): "the 1-day change",
+                  (False, True): "the 5-day change"}[(_judged.get("Large 1-day change", False),
+                                                      _judged.get("Large 5-day change", False))]]
+               if _judged.get("Large 1-day change") or _judged.get("Large 5-day change") else [])
+        _rest = (", ".join(_parts[:-1]) + " and " + _parts[-1]) if len(_parts) > 1 else "".join(_parts) or "the rest"
+        _r = (_vs.get('ctx') or {}).get('prewar_ratio')
+        _mult = f" ({_r:.2f}x {_vs.get('level_name', 'the pre-war level')})" if _r is not None else ""
+        _vol_clause = (f" 30-day volatility, {_ann(latest_vol)} annualised{_mult}, is between its 5th and 95th percentiles "
+                       f"({_ann(vol_lo)} and {_ann(vol_hi)}); {_rest} are inside their ranges too."
+                       if latest_vol is not None else f" {_rest[0].upper()}{_rest[1:]} are inside their ranges.")
+        st.markdown(f"**None of the {len(checks)} checks fires on {_asof:%d %b %Y}**, against the {ref3y_span} to "
+                    f"that day.{_vol_clause}{_na_txt}")
 
 # What the volatility line above the table compares the latest figure with: the pre-war level only when it gives a
 # pre-war multiple (none for an end date before the reference quarter is complete), nothing when it has no figure.
@@ -1212,17 +998,15 @@ else:
 _check_notes = (
     f"Thresholds and the counts of days fired come from the reference window and use no "
     f"data after {_ref_end:%d %b %Y}, so the counts are in-sample: about 5% of the window lies beyond each "
-    f"percentile by construction (1% for the change checks), and the count shows how much of that fell in {_count_span}.{corr_source} Latest values are "
-    f"at the last trading day with a price in the selected range ({_asof:%d %b %Y})."
-    + (" " + corr_gap_note if corr_gap_note and has_corr_ref else "")
-    + common.last_value_note(commodity['ticker'], end_date, _asof) + " " + garch_fit_note
+    f"percentile by construction (1% for the change checks), and the count shows how much of that fell in {_count_span}.{corr_source} "
+    + garch_fit_note
     + " The GARCH counts "
     "use the parameters fitted on the whole window for every past day. Volatility is the standard deviation "
     "of daily returns, shown annualised (x √252) with the daily figure in brackets. These checks ask whether the "
     f"latest day is unusual for the {ref3y_span} before it" + _vs_against + ". " + _vs['detail']
     + (" " + _vs['roll'] if _vs['roll'] else "") + roll_note + corr_close_note)
-# On the page: the window, the date of the latest values and what kind of price the last one is; the method,
-# definitions and roll notes are folded (the same text, nothing removed).
+# In the checks expander: the window, the date of the latest values and what kind of price the last one is, then the
+# method, definitions and roll notes (folded into the tooltip).
 _lv = common.last_value_note(commodity['ticker'], end_date, _asof)
 _kind = ("the last value is a live price, not a settlement" if "latest price" in _lv else
          "the last value may not yet be the settlement" if "may not yet be the settlement" in _lv else
@@ -1233,17 +1017,26 @@ _risk_garch = common.fit_garch(returns_clean, avg_vol) if garch is not None else
 _risk_g = (f" The Risk page's day-10 GARCH forecast is {common.fmt_vol(_risk_garch['forecast_10d'])}: it is fitted "
            f"from {returns_clean.index[0]:%d %b %Y}, this check on the {ref3y_span} only."
            if _risk_garch is not None else "")
-common.fold_caption(f"Reference window: {ref_source}. Latest values: {_asof:%d %b %Y}" + (f" ({_kind})" if _kind else "") + "."
-           + _risk_g, fold=False)
-if corr_gap_note and has_corr_ref:
-    common.fold_caption(corr_gap_note)
-with st.expander("How the checks are built"):
-    common.fold_caption(_check_notes)
+with checks_detail:
+    st.dataframe(check_tbl, hide_index=True, width="stretch")
+    for a in anomalies:
+        if a.get('past'):
+            anomaly_box(a)
+    common.fold_caption(f"Reference window: {ref_source}. Latest values: {_asof:%d %b %Y}" + (f" ({_kind})" if _kind else "")
+                        + "." + _stale_stop + _risk_g, fold=False)
+    if corr_gap_note and has_corr_ref:
+        common.fold_caption(corr_gap_note)
+    common.fold_caption("**How the checks are built.** " + _check_notes)
 
 
-# ─── Section 4: AI Risk Narrative (LLM) ───
-st.subheader("AI Summary of the Statistics")
-st.write(f"A three-sentence summary of the statistics on this page for {selected_commodity}.")
+# ─── Section 3: Recent headlines, then the AI summary ───
+# Filled at the end of the page (render_recent_news): GDELT can take 10 seconds or more to answer, and the checks
+# above must not wait for it (17 Dec 2026: the Market page took 126 seconds to finish, mostly waiting for GDELT).
+news_box = st.container()
+news_wait = news_box.empty()
+news_wait.caption("Loading headlines...")
+
+# ─── AI Risk Narrative (LLM) ───
 
 
 def _side(cur, thr):
@@ -1668,7 +1461,9 @@ _ai_scope = ("It only summarises the statistics on this page (volatility, VaR, G
 _dropped_note = (f" An automatic check removed {len(narrative_dropped)} sentence(s) that asked the reader to "
                  "watch for a level the data had already passed, or that called this US contract by a European "
                  "benchmark's name." if narrative_dropped else "")
+# Shown only when there is a summary: without an API key the block is left out (the Methodology names it).
 if narrative:
+    st.subheader("AI Summary of the Statistics")
     _safe = html.escape(narrative).replace("$", "\\$")
     st.markdown(
         f"<div style='background:#f8f9ff; border-left:4px solid #6655ee; color:#222; "
@@ -1684,11 +1479,277 @@ if narrative:
 elif narrative_dropped:
     common.fold_caption("AI summary withheld: every sentence asked the reader to watch for a level the data had "
                "already passed.")
-elif error == "no_key":
-    common.fold_caption("AI summary not enabled in this deployment (no API key). " + _ai_scope)
+elif error != "no_key":
+    st.caption("AI summary of the statistics: unavailable this time.")
+
+
+# ─── Section 4: Who is exposed (European country exposure), folded at the bottom ───
+country_mode = dependency_key(selected_commodity)
+cr_df = pd.DataFrame()   # stays empty for copper (no country section), so the export skips it
+if country_mode is None:
+    st.caption("No country exposure for copper: Eurostat's energy balances do not cover metals.")
 else:
-    common.fold_caption("AI summary temporarily unavailable; the statistics above are unaffected. The page asks again on the "
-               "next run.")
+    M = MODES[country_mode]
+    mcol = measure_column(country_mode)
+    country_df, country_failed, country_updated = load_country_data()
+    country_years = available_years(country_df, country_mode)
+
+    # Annual Eurostat structure: it answers who is exposed, not why the price moved this week, so it is folded
+    # at the bottom of the page.
+    with st.expander(f"Who is exposed: {M['question'][0].lower()}{M['question'][1:]}"):
+        if commodity['ticker'] == "HO=F":
+            st.caption("This table is dependency on crude oil and all oil products together, not on diesel alone.")
+        if country_failed:
+            st.warning("Eurostat could not be reached for: " + ", ".join(country_failed)
+                       + ". Countries without those inputs are not ranked.")
+
+        cr_df = pd.DataFrame()
+        if not country_years:
+            st.warning("Eurostat has no complete year for this measure right now, so the country table is not shown.")
+        else:
+            if len(country_years) > 1:
+                selected_year = st.slider("Select Year", min_value=country_years[0], max_value=country_years[-1],
+                                          value=country_years[-1], step=1)
+            else:
+                selected_year = country_years[0]
+            common.fold_caption(f"Years {country_years[0]} to {country_years[-1]}: every year from {country_years[0]} for which "
+                       "Eurostat publishes the EU-27 value of this measure. Last Eurostat updates: "
+                       + ", ".join(f"{k} {v}" for k, v in country_updated.items() if v) + ". (p): Eurostat flags the "
+                       "value as provisional; a measure computed from a provisional input is marked too, and a country "
+                       "marked (p) has a provisional ranking measure.")
+            if _past_end:
+                common.fold_caption("Eurostat annual data; the year is chosen above and does not follow the end date."
+                           if len(country_years) > 1 else
+                           f"Eurostat annual data for {selected_year}, the only year available; it does not follow the end "
+                           "date.")
+
+            yr_df = country_df[country_df['Year'] == selected_year]
+            eu = yr_df[yr_df['Country'] == EU27].iloc[0]
+            countries_yr = yr_df[yr_df['Country'] != EU27]
+            ranked = countries_yr[countries_yr[mcol].notna()].sort_values(mcol, ascending=False).reset_index(drop=True)
+            not_ranked = countries_yr.loc[countries_yr[mcol].isna(), 'Country'].tolist()
+            n_ranked = len(ranked)
+
+            if country_mode in ('gas', 'oil'):
+                fuel = country_mode
+                cols = {
+                    'Country': ranked['Country'],
+                    M['measure']: ranked[f'{fuel}_exposure'],
+                    M['share']: ranked[f'{fuel}_share'],
+                    M['dep']: ranked[f'dep_{fuel}'],
+                    'Total energy import dependency (%)': ranked['dep_total'],
+                    'Renewable share (%)': ranked['ren'],
+                }
+                st.markdown(
+                    f"Ranked by **net {fuel} imports as a share of all energy** = {fuel} share of gross available "
+                    f"energy × {fuel} import dependency. EU-27 {selected_year}: {fuel} is "
+                    f"**{eu[f'{fuel}_share']:.1f}%** of gross available energy, **{eu[f'dep_{fuel}']:.1f}%** of it "
+                    f"is imported (net), so net {fuel} imports are **{eu[f'{fuel}_exposure']:.1f}%** of all energy.")
+                # The sign rule stays visible: without it Norway's -2622% or a 0 for Romania reads as an error.
+                common.fold_caption("Dependency is shown as published: below 0% means a net exporter, above 100% means imports "
+                                    "also refilled stocks. In the product a net exporter counts as 0.", fold=False)
+                common.fold_caption(
+                    f"Gross available energy is all energy a country has available (production + imports − exports "
+                    f"+ stock changes), from Eurostat nrg_bal_c in ktoe; import dependency is Eurostat nrg_ind_id "
+                    f"(net imports ÷ gross available energy of that fuel; Eurostat's fuel label: \"{M['fuel']}\"). "
+                    f"The product of share and dependency tells how much of a country's total "
+                    f"energy supply is {fuel} bought abroad, so a country that imports all its {fuel} but uses little "
+                    f"of it ranks low.")
+                if fuel == 'gas':
+                    common.fold_caption("**Not included:** gas storage levels (EU filling targets under Regulation (EU) 2022/1032 as amended), how "
+                               "concentrated imports are by supplier, LNG import capacity, pipeline routes, and how "
+                               "gas use splits between power, industry and heating. A country can rank high here and "
+                               "still be well protected by storage or diverse suppliers.")
+                else:
+                    # Shown whole: without it the top of the oil table (Malta) reads as an error (16 Dec 2026 audit:
+                    # about 80% of Malta's gross available oil is international maritime bunkers).
+                    common.fold_caption("Gross available energy includes fuel sold to ships on international routes "
+                               "(maritime bunkers), so bunkering hubs such as Malta, the Netherlands and Belgium rank "
+                               "high: about 80% of Malta's oil is ship fuel.", fold=False)
+                    common.fold_caption("**Not included:** emergency oil stocks (EU Directive 2009/119/EC; net-importing IEA members "
+                               "also hold 90 days of net imports), supplier "
+                               "concentration and refinery capacity.")
+            else:
+                cols = {
+                    'Country': ranked['Country'],
+                    M['measure']: ranked['ghg_int'],
+                    'Renewable share (%)': ranked['ren'],
+                }
+                st.markdown(
+                    f"Ranked by **greenhouse-gas emissions per million euro of GDP at 2020 prices**. "
+                    f"EU-27 {selected_year}: **{eu['ghg_int']:.0f} tCO2e per M€**.")
+                common.fold_caption(
+                    "What it measures: total greenhouse-gas emissions excluding land use and the memo items "
+                    "(international aviation and maritime bunkers) (Eurostat env_air_gge, TOTX4_MEMO) divided by GDP in chain-linked volumes (nama_10_gdp, CLV20_MEUR), so a fall over "
+                    "time is a fall in emissions per unit of real output, not an effect of inflation. Levels across "
+                    "countries are converted at 2020 exchange rates, not purchasing power, which makes lower-income "
+                    "economies look more intensive. Renewable share of gross final energy consumption: nrg_ind_ren. "
+                    "**Not included:** which emissions are covered by the EU ETS and so priced by EUAs (power, industry, "
+                    "aviation, maritime), free allocation and carbon leakage. A broad indicator of how carbon-intensive "
+                    "an economy is, not the cost of EUAs to it.")
+
+            # Display column -> load_country_data column, for the provisional flags.
+            _col_source = {M['measure']: mcol, 'Renewable share (%)': 'ren',
+                           'Total energy import dependency (%)': 'dep_total'}
+            if country_mode in ('gas', 'oil'):
+                _col_source.update({M['share']: f'{country_mode}_share', M['dep']: f'dep_{country_mode}'})
+            cr_df = pd.DataFrame(cols)
+            cr_df.index = cr_df.index + 1   # rank
+            cr_df.index.name = 'Rank'
+            if not_ranked:
+                common.fold_caption(f"Not ranked for {selected_year} (Eurostat has no value for at least one input of the "
+                           "measure): " + ", ".join(not_ranked) + ".")
+
+            if cr_df.empty:
+                st.warning("No country has the Eurostat inputs for this year.")
+            else:
+                cr_col1, cr_col2 = st.columns([2, 1])
+                with cr_col1:
+                    st.write(f"**{M['measure']}, {selected_year}: all {n_ranked} countries with data**")
+                    col_cfg = {M['measure']: st.column_config.ProgressColumn(
+                        M['measure'], format="%.1f", min_value=0.0, max_value=float(cr_df[M['measure']].max()))}
+                    # A value Eurostat does not publish (e.g. Turkey's renewable share) shows as "n/a", as in
+                    # the detail table; the columns stay numeric, so sorting still works.
+                    _num_cols = [c for c in cr_df.columns if c not in ('Country', M['measure'])]
+                    cr_df[_num_cols] = cr_df[_num_cols].apply(pd.to_numeric, errors='coerce')
+                    cr_view = cr_df.style.format("{:.1f}", subset=_num_cols + [M['measure']], na_rep="n/a")
+                    # Provisional values (Eurostat flag "p") get "(p)" in the display only: the cells stay numeric,
+                    # so sorting, the ranking and the CSV are unchanged. The ranking column is a progress bar, whose
+                    # number format overrides the styler, so its flag is shown next to the country name.
+                    for _c in _num_cols + ['Country']:
+                        _src = _col_source[M['measure'] if _c == 'Country' else _c]
+                        _rows = [i for i, (_, r) in zip(cr_df.index, ranked.iterrows()) if is_provisional(r, _src)]
+                        if _rows:
+                            cr_view = cr_view.format("{} (p)" if _c == 'Country' else "{:.1f} (p)",
+                                                     subset=pd.IndexSlice[_rows, [_c]], na_rep="n/a")
+                    # Tall enough to show every country without scrolling (35 px per row plus the header).
+                    # placeholder: Streamlit ignores the styler's na_rep for an empty number cell and writes "None".
+                    st.dataframe(cr_view, width="stretch", height=(len(cr_df) + 1) * 35 + 3, column_config=col_cfg,
+                                 placeholder="n/a")
+                    if ctx.is_carbon:
+                        # Which countries EUAs cover (European Commission, About the EU ETS, read 2026-10-23).
+                        _outside = [c for c in ("Turkey", "Switzerland", "United Kingdom") if c in set(cr_df['Country'])]
+                        if _outside:
+                            common.fold_caption("The EU ETS covers the EU-27, Iceland, Liechtenstein and Norway; "
+                                       + (", ".join(_outside[:-1]) + " and " + _outside[-1] if len(_outside) > 1 else _outside[0])
+                                       + (" is" if len(_outside) == 1 else " are")
+                                       + " not in it (Switzerland has its own ETS, linked to the EU ETS since 2020).")
+
+                with cr_col2:
+                    # Alphabetical options; the default is Germany, the EU's largest gas and oil importer and its largest
+                    # emitter, on every page (the top of the oil table is Malta, a bunkering hub, and of the carbon
+                    # table Turkey, outside the EU ETS). It does not change with the year slider.
+                    _options = sorted(cr_df['Country'])
+                    selected_country = st.selectbox("Select Country for Detail", _options,
+                                                    index=_options.index(DEFAULT_COUNTRY)
+                                                    if DEFAULT_COUNTRY in _options else 0)
+                    row = ranked[ranked['Country'] == selected_country].iloc[0]
+                    rank = int(cr_df.index[cr_df['Country'] == selected_country][0])
+                    st.markdown(f"### {selected_country} ({selected_year})")
+                    _p = " (p)" if is_provisional(row, mcol) else ""
+                    st.metric(M['measure'], f"{row[mcol]:.1f}{_p}", help=f"Rank {rank} of {n_ranked}; EU-27 "
+                              f"{eu[mcol]:.1f}{' (p)' if is_provisional(eu, mcol) else ''}."
+                              + (" (p): provisional in Eurostat." if _p else ""))
+                    common.fold_caption(f"Rank {rank} of {n_ranked} countries with data.")
+
+                    def _fmt(col, f="{:.1f}"):
+                        v = row[col]
+                        if v is None or pd.isna(v):
+                            return "n/a"
+                        return f.format(v) + (" (p)" if is_provisional(row, col) else "")
+                    if country_mode in ('gas', 'oil'):
+                        fuel = country_mode
+                        detail_rows = [
+                            (M['share'], _fmt(f'{fuel}_share')),
+                            (M['dep'], _fmt(f'dep_{fuel}')),
+                            (f"Gross available {fuel} (ktoe)", _fmt(f'gae_{fuel}', "{:,.0f}")),
+                            ("Gross available energy, all (ktoe)", _fmt('gae_total', "{:,.0f}")),
+                            ("Total energy import dependency (%)", _fmt('dep_total')),
+                            ("Renewable share (%)", _fmt('ren')),
+                        ]
+                    else:
+                        detail_rows = [
+                            ("GHG emissions excl. LULUCF (kt CO2e)", _fmt('ghg', "{:,.0f}")),
+                            ("GDP, 2020 prices (M€)", _fmt('gdp_clv', "{:,.0f}")),
+                            ("Renewable share (%)", _fmt('ren')),
+                        ]
+                    # A two-column table wraps inside the narrow panel, where side-by-side metrics overlap.
+                    st.markdown("| Eurostat input | Value |\n|---|---:|\n"
+                                + "\n".join(f"| {k} | {v} |" for k, v in detail_rows))
+
+                # Bar chart of every ranked country, shaded by the measure itself.
+                fig_cr, ax_cr = plt.subplots(figsize=(14, max(4, 0.28 * n_ranked + 1)))
+                vals = cr_df[M['measure']].astype(float)
+                shade = plt.cm.Blues(0.3 + 0.7 * vals / vals.max()) if vals.max() > 0 else 'steelblue'
+                ax_cr.barh(range(n_ranked), vals, color=shade, height=0.7)
+                ax_cr.set_yticks(range(n_ranked))
+                ax_cr.set_yticklabels([c + (" (p)" if is_provisional(r, mcol) else "")
+                                       for c, (_, r) in zip(cr_df['Country'], ranked.iterrows())], fontsize=9)
+                ax_cr.axvline(x=eu[mcol], color='black', linewidth=1, linestyle='--', alpha=0.6,
+                              label=f'EU-27: {eu[mcol]:.1f}')
+                ax_cr.set_xlabel(M['measure'])
+                ax_cr.set_title(f'{M["measure"]}, {selected_year} (Eurostat, all {n_ranked} countries with data)')
+                ax_cr.legend(fontsize=8, loc='lower right')
+                ax_cr.invert_yaxis()
+                plt.tight_layout()
+                st.pyplot(fig_cr)
+
+                # The same Eurostat inputs for the selected country over every available year.
+                trend = (country_df[(country_df['Country'] == selected_country)
+                                    & country_df['Year'].isin(country_years)]
+                         .sort_values('Year').set_index('Year'))
+                trend = trend.drop(columns=['Country']).apply(pd.to_numeric, errors='coerce')
+                st.write(f"**{selected_country}: inputs over time, {country_years[0]} to {country_years[-1]}**")
+
+                def _has(*cols):
+                    return any(pd.to_numeric(trend[c], errors='coerce').notna().any() for c in cols)
+
+                def _draw_mix(ax):
+                    fuel = country_mode
+                    ax.plot(trend.index, trend[f'{fuel}_share'], 'o-', color='steelblue', label=M['share'])
+                    ax.plot(trend.index, trend[f'{fuel}_exposure'], 's-', color='navy', label=M['measure'])
+                    ax.set_ylabel('% of gross available energy')
+                    ax.set_title(f'{selected_country}: {fuel} in the energy mix')
+                    ax.legend(fontsize=8)
+
+                def _draw_dep(ax):
+                    fuel = country_mode
+                    ax.plot(trend.index, trend[f'dep_{fuel}'], 'o-', color='gray', label=M['dep'])
+                    ax.axhline(100, color='black', linewidth=0.5, linestyle=':')
+                    ax.set_ylabel(f'% of gross available {fuel}')
+                    ax.set_title(f'{selected_country}: {fuel} import dependency (as published)')
+
+                def _draw_int(ax):
+                    ax.bar(trend.index, trend['ghg_int'], color='gray', alpha=0.7)
+                    ax.set_ylabel('tCO2e per M€ GDP (2020 prices)')
+                    ax.set_title(f'{selected_country}: greenhouse-gas intensity of GDP')
+
+                def _draw_ren(ax):
+                    ax.plot(trend.index, trend['ren'], 'o-', color='steelblue')
+                    ax.set_ylabel('% of gross final energy consumption')
+                    ax.set_title(f'{selected_country}: renewable share')
+
+                # (draw function, columns it needs, what is missing when it has no data)
+                if country_mode in ('gas', 'oil'):
+                    _panels = [(_draw_mix, (f'{country_mode}_share', f'{country_mode}_exposure'),
+                                f"{country_mode} share of gross available energy (nrg_bal_c)"),
+                               (_draw_dep, (f'dep_{country_mode}',), f"{country_mode} import dependency (nrg_ind_id)")]
+                else:
+                    _panels = [(_draw_int, ('ghg_int',), "greenhouse-gas intensity (env_air_gge, nama_10_gdp)"),
+                               (_draw_ren, ('ren',), "renewable share (nrg_ind_ren)")]
+                _drawn = [p for p in _panels if _has(*p[1])]
+                _missing = [p[2] for p in _panels if not _has(*p[1])]
+                if _drawn:
+                    fig_tcr, _axes = plt.subplots(1, len(_drawn), figsize=(14 if len(_drawn) == 2 else 7, 3.5),
+                                                  squeeze=False)
+                    for (draw, _, _), ax in zip(_drawn, _axes[0]):
+                        draw(ax)
+                        ax.set_xticks(country_years)
+                    plt.tight_layout()
+                    st.pyplot(fig_tcr)
+                if _missing:
+                    common.fold_caption(f"Eurostat publishes no {' or '.join(_missing)} for {selected_country} in "
+                               f"{country_years[0]} to {country_years[-1]}, so no trend is drawn for it.")
 
 
 # ─── Section 5: Data Export ───
@@ -1746,42 +1807,9 @@ if not cr_df.empty:
 
 
 # ─── Headlines, filled last ───
-def render_country_news(country):
-    """Up to 5 energy headlines from the last NEWS_DAYS days that name `country`, or one line saying why none."""
-    news_date_note()
-    arts, err, old = gdelt_try(news_data.build_query(country, "energy", commodity['news_term']), NEWS_DAYS)
-    energy_re = _word_pattern(commodity['keywords'] + ['energy', 'oil', 'gas', 'carbon', 'power', 'fuel',
-                                                       'electricity', 'pipeline', 'LNG', 'emission', 'climate',
-                                                       'tanker', 'refinery', 'fossil', 'renewable', 'heating',
-                                                       'Hormuz', 'ETS'])
-    # "price", "supply" and "sanction" alone let in budget and fiscal stories ("Bulgaria Risks EU Sanctions
-    # After Failing to Rein In Spending", 24 Nov 2026): a country headline needs an energy word.
-    rows, seen = [], set()
-    for a in arts:
-        h, k = a['title'], dedup_key(a['title'])
-        if not k or k in seen:
-            continue
-        if (energy_re.search(h) and mentions_country(h, country) and not is_non_news(h)
-                and not is_us_retail_fuel(h) and not is_stock_tip(h) and not is_sports(h)):
-            rows.append(a)
-            seen.add(k)
-        if len(rows) >= 5:
-            break
-    if rows:
-        st.markdown(headline_list_md(rows))
-        if old:
-            common.fold_caption(old, fold=False)
-        common.fold_caption(GDELT_NOTE)
-    elif err:
-        st.caption(f"No headlines this time: {err}.")
-    else:
-        st.caption(f"No energy headline from the last {NEWS_DAYS} days mentions {country} by name or adjective.")
-
-
 def render_recent_news():
-    """The commodity's headline list when at least NEWS_MIN_MARKET kept headlines are about the market, else one
-    dated line. Returns the headlines shown."""
-    news_date_note()
+    """The commodity's headline list, under its heading, when at least NEWS_MIN_MARKET kept headlines are about the
+    market; else one dated line and no heading. Returns the headlines shown."""
     filter_note = (f"US stories are kept for {selected_commodity}, a US contract, and the filter does not require a "
                    "European subject" if KEEP_US else
                    "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
@@ -1794,7 +1822,7 @@ def render_recent_news():
         k = dedup_key(a['title'])
         if not k or k in seen or per_site.get(a['domain'], 0) >= PER_SITE_CAP:
             continue
-        # Same test as the country headlines: a commodity keyword in it, no US-domestic story (except US contracts).
+        # A commodity keyword in it, no US-domestic story (except US contracts).
         if not is_relevant(a['title'], commodity_kw_re, gas=IS_GAS, keep_us=KEEP_US):
             continue
         if IS_GAS and not is_european_gas(a['title']):
@@ -1805,6 +1833,10 @@ def render_recent_news():
         if len(rows) >= MAX_HEADLINES:
             break
     if usable_list(rows):
+        st.subheader("Recent Headlines")
+        st.caption(f"{selected_commodity} headlines from the last {NEWS_DAYS} days, newest first; listed for context, "
+                   "not scored.")
+        news_date_note()
         st.markdown(headline_list_md(rows))
         # Saved headlines carry their time on a line of its own, so the shortened note cannot hide it.
         if old:
@@ -1815,15 +1847,11 @@ def render_recent_news():
         return rows
     why = err or (f"{sum(about_market(a['title']) for a in rows)} of the {len(arts)} headlines GDELT returned are "
                   f"about the market, fewer than {NEWS_MIN_MARKET}")
-    st.caption(f"No usable headlines this week ({why}; searched {pd.Timestamp.now(tz='Europe/Berlin'):%d %b %Y %H:%M} "
+    st.caption(f"Headlines: no list this week ({why}; searched {pd.Timestamp.now(tz='Europe/Berlin'):%d %b %Y %H:%M} "
                "Berlin time).")
     return []
 
 
-if country_news_box is not None:
-    country_news_wait.empty()
-    with country_news_box:
-        render_country_news(selected_country)
 news_wait.empty()
 with news_box:
     news_rows = render_recent_news()
