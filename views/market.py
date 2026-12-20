@@ -895,9 +895,8 @@ _stale_after = [(a, b) for a, b in common.stale_periods(commodity['ticker'], sta
 _stale_stop = (f" {commodity['ticker']} prices from {_stale_after[0][0]:%d %b %Y} are excluded as stale, so the checks "
                f"stop at {_asof:%d %b %Y}." if _stale_after else "")
 st.subheader("Statistical Checks")
-st.write(f"Is anything statistically unusual on {_asof:%d %b %Y}, the last trading day with a price in the selected "
-         f"range, compared with this commodity's own {ref3y_span} up to that day? Each check shows on how many of "
-         f"{_count_span} it fired, so you can judge how rare a flag is.{_stale_stop}")
+st.write(f"Each check compares {_asof:%d %b %Y}, the last trading day with a price in the selected range, with this "
+         f"commodity's own {ref3y_span} up to that day, and counts the days it fired in {_count_span}.{_stale_stop}")
 
 # The same volatility statement as the Risk page (common.vol_summary): references that do not roll with the
 # market, next to the 3-year checks below.
