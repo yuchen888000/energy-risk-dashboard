@@ -1729,20 +1729,53 @@ def crack_spread(ho, bz):
     return (both['HO'] * GALLONS_PER_BARREL - both['BZ']).rename('Crack')
 
 
-# One dated line per commodity on what to watch next, with the date it was checked. Sources: EIA Weekly Petroleum
-# Status Report (Wednesdays); Russian government order on the diesel export ban to 31 Jan 2027 (Moscow Times 30 Sep
-# 2026, Enerdata 4 Nov 2026); US refined copper duty: proclamation of 30 Jul 2025 (govinfo DCPD-202500810), no decision
-# reported by 1 Dec 2026 (energynews.pro, 1 Dec 2026).
+# One dated line per commodity on what to watch next: (date checked, last day it is shown, text). After its last
+# day a line is not shown (watch_line), and tests/test_watch.py fails, so a stale fact cannot stay on the page.
+# Every fact was checked on 20 Dec 2026 against the source in the comment above its line.
 WATCH = {
-    # Russian ban: extended on 31 Oct 2026 to 31 Jan 2027 for producers, with monthly exemptions for some suppliers
-    # (Bloomberg via gCaptain, 31 Oct 2026; Enerdata, Nov 2026).
-    "HO=F": ("16 Dec 2026", "EIA's weekly US distillate stocks (Wednesdays), and Russia's ban on diesel exports, "
-                            "which runs to 31 Jan 2027 with monthly exemptions for some producers."),
-    # No proclamation published by 11 Dec 2026 (Skillings copper-tariff tracker, updated 11 Dec 2026).
-    "HG=F": ("11 Dec 2026", "a US duty on refined copper. The July 2025 tariff proclamation left the President to "
-                            "decide on 15% from 1 Jan 2027 and 30% from 2028; a September report said the plan had "
-                            "stalled, and no decision had been published by 11 Dec 2026. A duty would lift COMEX "
-                            "against LME, no duty keeps them close."),
+    # GIE AGSI+ (agsi.gie.eu, EU, read 20 Dec 2026): 55.73% full at the end of gas day 19 Dec 2026, 64.52% at the end
+    # of gas day 30 Nov 2026 (both "estimated"; GIE asks to be named as the source). EU ban on Russian LNG: Council
+    # press release of 26 Jan 2026 (Regulation phasing out Russian gas imports): a full LNG ban from the start of 2027.
+    "TTF=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
+              "EU gas storage was 55.7% full on 19 Dec, down from 64.5% on 30 Nov (GIE AGSI+). The EU ban on all "
+              "Russian LNG imports applies from 1 Jan 2027. Faster storage draws or fewer LNG cargoes lift TTF."),
+    # IEA Oil Market Report of 11 Dec 2026 (iea.org): Gulf oil exports fell by nearly 1 mb/d to 17.8 mb/d in November,
+    # 28% below pre-war levels. IEA release schedule (iea.org, OMR product page): next report Wednesday 20 Jan 2027.
+    "BZ=F": (dt.date(2026, 12, 20), dt.date(2027, 1, 20),
+             "Gulf oil exports, which the IEA put at 17.8 mb/d in November, 28% below their pre-war level (Oil Market "
+             "Report, 11 Dec). Its next report is on 20 Jan 2027. A faster Gulf recovery adds supply and weighs on "
+             "Brent."),
+    # EIA weekly series WCESTUS1 (commercial crude stocks excluding SPR): 424.555m barrels on 4 Dec, 422.481m on
+    # 11 Dec 2026, released 16 Dec, next release 23 Dec (eia.gov, read 20 Dec 2026). Five-year average of the same week
+    # in 2021 to 2025 from the same series: 427.7m, so 1.2% below. EIA schedule (eia.gov/petroleum/supply/weekly/
+    # schedule.php): Wednesdays 10:30 New York time, no change in late December.
+    "CL=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 29),
+             "EIA's weekly US crude stocks (Wednesdays, 16:30 Berlin time). Last: 422.5m barrels in the week to "
+             "11 Dec, down 2.1m and 1% below the five-year average. Draws support WTI."),
+    # EIA weekly series WDISTUS1 (distillate fuel oil stocks): 112.703m barrels on 4 Dec, 113.340m on 11 Dec 2026,
+    # released 16 Dec; five-year average of the same week in 2021 to 2025: 118.8m, so 4.6% below (eia.gov, read
+    # 20 Dec 2026). Russian ban on diesel exports by producers to 31 Jan 2027: Enerdata and The Financial Express,
+    # Oct to Nov 2026 (searched again 20 Dec 2026).
+    "HO=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 29),
+             "EIA's weekly US distillate stocks (Wednesdays). Last: 113.3m barrels in the week to 11 Dec, up 0.6m and "
+             "5% below the five-year average; lower stocks lift diesel. Russia bans diesel exports by producers to "
+             "31 Jan 2027."),
+    # EEX auction calendars (eex.com, read 20 Dec 2026): 2026 calendar of 24 Nov 2026, last EU auction 14 Dec
+    # (2,845,500), EU auctions of 2,791,500 to 3,492,000 in December; 2027 ETS1 calendar of 30 Sep 2026, first EU
+    # auction Thu 7 Jan 2027 (2,215,500). 14 Dec clearing price 80.86 EUR/t: EEX auction report (power_data). Market
+    # Stability Reserve: Commission Communication C/2026/2957 (OJ), 190,494,202 allowances from 1 Sep 2026 to 31 Aug 2027.
+    "CARB.L": (dt.date(2026, 12, 20), dt.date(2027, 1, 7),
+               "EEX's EU allowance auctions stopped after 14 Dec (cleared at €80.86/t) and restart on 7 Jan 2027 at "
+               "2.2m allowances per EU auction, against 2.8m to 3.5m in December. The Market Stability Reserve "
+               "takes 190m allowances out of auctions to Aug 2027. Less supply supports EUAs."),
+    # Proclamation of 30 Jul 2025 (govinfo DCPD-202500810): 15% on refined copper from 1 Jan 2027, 30% from 1 Jan 2028.
+    # Reuters via AJOT, 10 Sep 2026: the plan had stalled. Federal Register API (federalregister.gov, 20 Dec 2026): no
+    # presidential document on copper published since 1 Nov 2026 and none on public inspection. COMEX against LME:
+    # no public LME price to cite, so the line gives no premium.
+    "HG=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
+             "whether the US imposes a duty on refined copper from 1 Jan 2027: 15%, then 30% from 2028, under the "
+             "July 2025 proclamation. A September report said the plan had stalled, and no proclamation had appeared "
+             "in the Federal Register by 20 Dec. A duty would lift COMEX against LME."),
 }
 
 
@@ -1758,12 +1791,15 @@ def hg_front_delivery(day):
     return m if d <= expiry else (m + pd.DateOffset(months=1))
 
 
-def watch_line(ticker):
-    """'To watch (checked <date>): ...' for `ticker`, or ''."""
+def watch_line(ticker, today=None):
+    """'To watch (checked <date>): ...' for `ticker`, or '' when there is none or it is past its last day (today in
+    Berlin by default)."""
     if ticker not in WATCH:
         return ""
-    checked, text = WATCH[ticker]
-    return f"To watch (checked {checked}): {text}"
+    checked, last_day, text = WATCH[ticker]
+    if (today or berlin_today()) > last_day:
+        return ""
+    return f"To watch (checked {checked:%d %b %Y}): {text}"
 
 
 # ─── Cross-commodity returns (correlation matrix, portfolio VaR, positions) ───
