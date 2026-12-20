@@ -108,3 +108,24 @@ def test_no_late_when_brent_also_missing():
 def test_no_late_check_when_gas_is_from_trade_day():
     bz = pd.Series([110.0], index=pd.DatetimeIndex(["2026-10-22"]))
     assert gas_late(T("2026-10-22"), T("2026-10-22"), bz, now=T("2026-10-24 12:00", tz=NY)) == (None, False)
+
+
+# EEX's year-end pause (last 2026 auction Mon 14 Dec, first 2027 auction Thu 7 Jan: EEX auction calendars): the
+# sentence names the pause and when auctions resume, not a list of weekdays without a price (audit r/13 #1, r2/41 #3).
+PAUSE = (T("2026-12-14"), T("2027-01-07"))
+
+
+def test_gas_from_trade_day_carbon_in_year_end_pause():
+    s = sentence(T("2026-12-18"), T("2026-12-18"), T("2026-12-14"), eua_pause=PAUSE)
+    assert s.startswith("Gas is taken from the last weekday before this delivery day, Fri 18 Dec, and carbon from the "
+                        "last auction before it (EEX holds no EUA auction between Mon 14 Dec and Thu 07 Jan 2027, "
+                        "its year-end pause). " + WHY)
+    assert "any weekday" not in s
+
+
+def test_neither_in_year_end_pause():
+    # Delivery Mon 04 Jan 2027: trade day Fri 01 Jan (no TTF close on New Year's Day), carbon from 14 Dec.
+    s = sentence(T("2027-01-01"), T("2026-12-31"), T("2026-12-14"), eua_pause=PAUSE)
+    assert s == ("Neither is from the last weekday before this delivery day, Fri 01 Jan: EEX holds no EUA auction "
+                 "between Mon 14 Dec and Thu 07 Jan 2027 (its year-end pause) and this page's data has no TTF close on "
+                 "Fri 01 Jan, so the last earlier ones are used.")
