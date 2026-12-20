@@ -18,6 +18,7 @@ instead of failing.
 import datetime as dt
 import io
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 
@@ -72,6 +73,29 @@ def _get_power(params, url=POWER_URL):
         raise RuntimeError(f"Energy-Charts rate limit (HTTP 429), still refused after {_RETRIES} retries")
     r.raise_for_status()
     return r.json()
+
+
+def plain_error(e, secret=None):
+    """A failed request in words fit for the page: the HTTP status or the kind of failure, never a URL or its query
+    string. requests puts the full URL in its messages ("503 Server Error ... for url: ...?securityToken=..."), and the
+    ENTSO-E URL carries the API token, so the message text itself is never shown (audit r2/48 A1)."""
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        text = f"HTTP {e.response.status_code}"
+    elif isinstance(e, requests.Timeout):
+        text = "no answer in time"
+    elif isinstance(e, requests.ConnectionError):
+        text = "connection failed"
+    else:
+        text = str(e)
+    if secret:
+        text = text.replace(secret, "***")
+    text = re.sub(r"\S*://\S*", "", text)          # any URL
+    text = re.sub(r"\S*\?\S*=\S*", "", text)       # any leftover query string
+    return re.sub(r"\s+", " ", text).strip(" :;,") or type(e).__name__
+
+
+def _berlin_today():
+    return pd.Timestamp.now(tz="Europe/Berlin").date()
 
 
 def _fetch_energy_charts_year(year, bzn):
@@ -170,7 +194,7 @@ def _fetch_power_year(year, bzn):
             s, source = _fetch_entsoe_year(year, token)
             return s, source, note
         except Exception as e:
-            note = f"ENTSO-E unavailable ({e}); Energy-Charts used instead"
+            note = f"ENTSO-E unavailable ({plain_error(e, token)}); Energy-Charts used instead"
     else:
         note = "ENTSO-E not used in this deployment; Energy-Charts carries the same day-ahead prices"
     s, source = _fetch_energy_charts_year(year, bzn)
@@ -199,13 +223,16 @@ def fetch_power_year(year, bzn="DE-LU"):
     return (_fetch_past_year if year < this_year else _fetch_current_year)(year, bzn, _CACHE_VERSION)
 
 
-def load_power(start, end):
+def load_power(start, end, today=None):
     """DE-LU day-ahead prices per delivery period between start and end (Berlin dates).
 
     Returns (prices, sources, errors). `sources` maps each loaded year to its source text
     (and the reason if Energy-Charts replaced ENTSO-E). A year that still fails after
-    retries is reported in the error list; the years that loaded are returned.
+    retries is reported in the error list, in plain words (plain_error); the years that
+    loaded are returned. A year after today's Berlin year has no prices yet: on 31 Dec the
+    range reaches into it (tomorrow's prices), and its failure is not reported (audit r2/41 #1).
     """
+    this_year = (today or _berlin_today()).year
     parts, errors, sources = [], [], {}
     for year in range(max(start.year, FIRST_YEAR), end.year + 1):
         try:
@@ -213,7 +240,8 @@ def load_power(start, end):
             parts.append(prices)
             sources[year] = f"{source} ({note})" if note else source
         except Exception as e:
-            errors.append(f"{year}: {e}")
+            if year <= this_year:
+                errors.append(f"{year}: {plain_error(e)}")
     if not parts:
         return pd.Series(dtype=float), sources, errors
     s = pd.concat(parts).sort_index()
@@ -335,14 +363,42 @@ def fetch_eex_year(year):
     return s.groupby(level=0).mean()
 
 
-def load_eua_auctions(start, end):
-    """Daily EUA auction prices between start and end, fetched year by year."""
+# EEX's year-end auction pause, from the EEX auction calendars: (last auction of the year, first of the next).
+# 2026: last auction Mon 14 Dec 2026 (EEX Auction Calendar 24.11.2026, page 10: no auction from 15 Dec 2026 to
+# 1 Jan 2027); first 2027 auction Thu 7 Jan 2027 (EEX ETS1 Auction Calendar 2027, 30.9.2026, pages 2 and 12; the
+# German auctions start on Fri 8 Jan). Both opened 20 Dec 2026. Earlier pauses come from the auction data itself.
+# Add next year's pair each December: without it the page carries the December price for two weeks only.
+# 2025: last auction Mon 15 Dec 2025, first 2026 auction Wed 7 Jan 2026 (EEX's 2025 and 2026 auction reports).
+EEX_YEAR_END_PAUSE = {2025: (dt.date(2025, 12, 15), dt.date(2026, 1, 7)),
+                      2026: (dt.date(2026, 12, 14), dt.date(2027, 1, 7))}
+
+
+def _first_auction(year):
+    """The first EEX auction of `year`, if the pause table has it."""
+    pause = EEX_YEAR_END_PAUSE.get(year - 1)
+    return pause[1] if pause else None
+
+
+def load_eua_auctions(start, end, today=None):
+    """Daily EUA auction prices between start and end, fetched year by year.
+
+    EEX publishes a year's report only once that year's auctions have started, so from 1 Jan to its first auction
+    the current year's file is missing (HTTP 404, 20 Dec 2026 for 2027). That is not reported as an error, nor is
+    a year after today's (audit r2/41 #2, r2/46). A 404 a week after the first auction is reported, in plain words.
+    """
+    today = today or _berlin_today()
     parts, errors = [], []
     for year in range(max(start.year, FIRST_YEAR), end.year + 1):
         try:
             parts.append(fetch_eex_year(year))
         except Exception as e:
-            errors.append(f"{year}: {e}")
+            first = _first_auction(year) or dt.date(year, 1, 15)
+            not_yet = (year > today.year or
+                       (year == today.year and isinstance(e, requests.HTTPError) and e.response is not None
+                        and e.response.status_code == 404 and today < first + dt.timedelta(days=7)))
+            if not not_yet:
+                is_404 = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 404
+                errors.append(f"{year}: " + (f"EEX has not published its {year} report" if is_404 else plain_error(e)))
     if not parts:
         return pd.Series(dtype=float), errors
     s = pd.concat(parts).sort_index()
@@ -350,49 +406,116 @@ def load_eua_auctions(start, end):
     return s[(s.index >= pd.Timestamp(start)) & (s.index <= pd.Timestamp(end))], errors
 
 
-# ─── Actual gas-fired generation (Energy-Charts public_power, public net generation) ───
-def _fetch_gas_generation_year(year):
-    """German fossil-gas generation (MW, net public generation) per period for one Berlin year."""
+def year_end_pause(auctions, last):
+    """(last, resume) if `last` is the last EEX auction before a year-end pause, else None.
+
+    The pause runs from the last December auction to the first January auction: from the data when the January
+    auction is in it, otherwise from EEX_YEAR_END_PAUSE (the published calendar)."""
+    last = pd.Timestamp(last).normalize()
+    if last.month != 12:
+        return None
+    later = auctions.index[auctions.index > last]
+    if len(later):
+        nxt = pd.Timestamp(later[0]).normalize()
+        return (last, nxt) if (nxt.year == last.year + 1 and nxt.month == 1) else None
+    pause = EEX_YEAR_END_PAUSE.get(last.year)
+    if pause and pd.Timestamp(pause[0]) == last:
+        return last, pd.Timestamp(pause[1])
+    return None
+
+
+# ─── Generation (Energy-Charts public_power, public net generation) ───
+GEN_TYPES = {"Fossil gas": "gas", "Fossil brown coal / lignite": "lignite", "Fossil hard coal": "hard coal",
+             "Fossil oil": "oil"}
+# Rows of the response that are not generation: their sum with the others would not be public net generation. With
+# these left out, the shares match Energy-Charts' own (1 Jan to 16 Dec 2026: lignite 15.2%, hard coal 6.6%, gas 13.3%,
+# oil 0.6%, the figures of the 16 Dec 2026 audit; checked 20 Dec 2026).
+_NOT_GENERATION = {"Hydro pumped storage consumption", "Cross border electricity trading", "Load", "Residual load",
+                   "Renewable share of load", "Renewable share of generation"}
+_GEN_VERSION = 2   # cache key: version 1 cached the gas series alone
+
+
+def _fetch_generation_year(year):
+    """German public net generation (MW) per period for one Berlin year: gas, lignite, hard coal, oil and the total."""
     params = {"country": "de", "start": f"{year - 1}-12-31", "end": f"{year + 1}-01-01"}
     js = _get_power(params, url=PUBLIC_POWER_URL)
-    gas = next((t for t in js.get("production_types", []) if t.get("name") == "Fossil gas"), None)
-    if not js.get("unix_seconds") or gas is None:
+    types = {t.get("name"): t.get("data") for t in js.get("production_types", [])}
+    if not js.get("unix_seconds") or "Fossil gas" not in types:
         raise ValueError("no 'Fossil gas' series in the response")
-    s = pd.Series(pd.to_numeric(pd.Series(gas["data"]), errors="coerce").values,
-                  index=pd.to_datetime(js["unix_seconds"], unit="s", utc=True).tz_convert("Europe/Berlin"))
-    s = s[s.index.year == year].dropna()
-    s = s[~s.index.duplicated()].sort_index()
-    if s.empty:
+    idx = pd.to_datetime(js["unix_seconds"], unit="s", utc=True).tz_convert("Europe/Berlin")
+    raw = pd.DataFrame({k: pd.to_numeric(pd.Series(v), errors="coerce").values for k, v in types.items()
+                        if k not in _NOT_GENERATION and v is not None}, index=idx)
+    out = raw[[k for k in GEN_TYPES if k in raw]].rename(columns=GEN_TYPES)
+    out["total"] = raw.sum(axis=1, min_count=1)
+    out = out[out.index.year == year].dropna(subset=["gas"])
+    out = out[~out.index.duplicated()].sort_index()
+    if out.empty:
         raise ValueError("no generation data returned")
-    return s
+    return out
 
 
 @st.cache_data(ttl=dt.timedelta(days=30), show_spinner=False)
-def _gas_gen_past_year(year, version):
-    return _fetch_gas_generation_year(year)
+def _gen_past_year(year, version):
+    return _fetch_generation_year(year)
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def _gas_gen_current_year(year, version):
-    return _fetch_gas_generation_year(year)
+def _gen_current_year(year, version):
+    return _fetch_generation_year(year)
 
 
-def load_gas_generation(start, end):
-    """German gas-fired generation per period between start and end (Berlin dates), with errors."""
-    this_year = pd.Timestamp.now(tz="Europe/Berlin").year
+def load_generation(start, end, today=None):
+    """German public net generation per period between start and end (Berlin dates), with errors (plain words).
+    Columns: gas, lignite, hard coal, oil (MW) and total (all generation types, MW)."""
+    this_year = (today or _berlin_today()).year
     parts, errors = [], []
     for year in range(max(start.year, FIRST_YEAR), end.year + 1):
         try:
-            f = _gas_gen_past_year if year < this_year else _gas_gen_current_year
-            parts.append(f(year, _CACHE_VERSION))
+            f = _gen_past_year if year < this_year else _gen_current_year
+            parts.append(f(year, _GEN_VERSION))
         except Exception as e:
-            errors.append(f"{year}: {e}")
+            if year <= this_year:
+                errors.append(f"{year}: {plain_error(e)}")
     if not parts:
-        return pd.Series(dtype=float), errors
+        return pd.DataFrame(columns=[*GEN_TYPES.values(), "total"], dtype=float), errors
     s = pd.concat(parts).sort_index()
     s = s[~s.index.duplicated()]
     days = s.index.tz_localize(None).normalize()
     return s[(days >= pd.Timestamp(start)) & (days <= pd.Timestamp(end))], errors
+
+
+def load_gas_generation(start, end, today=None):
+    """German gas-fired generation per period between start and end (Berlin dates), with errors."""
+    gen, errors = load_generation(start, end, today)
+    return gen["gas"].dropna(), errors
+
+
+def _complete_days(index, have):
+    """Berlin days of `index` with at least 98% of their quarter-hours in `have` (a day has 92, 96 or 100)."""
+    day = index.tz_localize(None).normalize()
+    n = pd.Series(have, index=index).groupby(day).sum()
+    days = pd.DatetimeIndex(n.index)
+    expected = pd.Series([(pd.Timestamp(d + pd.Timedelta(days=1), tz="Europe/Berlin")
+                           - pd.Timestamp(d, tz="Europe/Berlin")) / pd.Timedelta(minutes=15) for d in days],
+                         index=n.index)
+    return n.index[n >= 0.98 * expected]
+
+
+def generation_shares(gen, window_days=30):
+    """Shares of public net generation over the last `window_days` calendar days that end with the last complete
+    day of data (today's generation comes with a lag). Returns (shares by type, first day, last day), or None."""
+    if gen.empty:
+        return None
+    ok = gen[["gas", "total"]].notna().all(axis=1) & (gen["total"] > 0)
+    full = _complete_days(gen.index, ok.values)
+    if not len(full):
+        return None
+    last = pd.Timestamp(full[-1])
+    first = last - pd.Timedelta(days=window_days - 1)
+    day = gen.index.tz_localize(None).normalize()
+    w = gen[(day >= first) & (day <= last) & ok.values]
+    shares = {k: w[k].sum() / w["total"].sum() for k in GEN_TYPES.values() if k in w}
+    return shares, first, last
 
 
 def gas_weighted_price(prices, gas_mw):
@@ -412,11 +535,7 @@ def gas_weighted_price(prices, gas_mw):
     den = gas_mw.where(ok, 0.0).groupby(day).sum()
     # Only complete days: today's generation is published with a lag, and a part day would
     # miss the evening peak. A Berlin day has 92, 96 or 100 quarter-hours (clock changes).
-    days = pd.DatetimeIndex(den.index)
-    expected = pd.Series([(pd.Timestamp(d + pd.Timedelta(days=1), tz="Europe/Berlin")
-                           - pd.Timestamp(d, tz="Europe/Berlin")) / pd.Timedelta(minutes=15) for d in days],
-                         index=den.index)
-    complete = ok.groupby(day).sum() >= 0.98 * expected
+    complete = pd.Series(den.index.isin(_complete_days(gas_mw.index, ok.values)), index=den.index)
     out = (num / den.where(den > 0))[complete]
     out.index = pd.to_datetime(out.index)
     return out.dropna()

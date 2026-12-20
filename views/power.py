@@ -54,6 +54,125 @@ def _eff(e):
     return f"{e:.0%}"
 
 
+# ─── Page sentences (tests/test_power_sentences.py runs this block on its own, with pd, np and power_data) ───
+def _last_before(series, days, max_age_days):
+    """For each day, the last value of `series` dated strictly before it, and that value's date.
+
+    Values older than `max_age_days` calendar days are not used (left missing)."""
+    s = series.dropna().sort_index()
+    pos = s.index.searchsorted(days, side="left") - 1
+    ok = pos >= 0
+    vals = pd.Series(np.nan, index=days)
+    dates = pd.Series(pd.NaT, index=days, dtype="datetime64[ns]")
+    vals[ok] = s.values[pos[ok]]
+    dates[ok] = s.index[pos[ok]]
+    too_old = (days.to_series() - dates) > pd.Timedelta(days=max_age_days)
+    return vals.mask(too_old), dates.mask(too_old)
+
+
+def _eua_for(eua, days):
+    """For each delivery day, the last EUA auction before it and its date: at most two weeks old, except over EEX's
+    year-end pause, when the last December auction is carried to the first one in January (power_data.year_end_pause).
+    With the two-week rule alone, delivery days from 29 Dec to 7 Jan had no carbon price, so the page left them out
+    and its headline stopped at 28 Dec (audit r/13 #1, r/14 #9, r/30 #5)."""
+    vals, dates = _last_before(eua, days, 366)
+    pause_end = pd.Series(pd.NaT, index=days, dtype="datetime64[ns]")
+    for d in dates[dates.dt.month == 12].unique():
+        yp = power_data.year_end_pause(eua, d)
+        if yp:
+            pause_end[dates == d] = yp[1]
+    on_days = days.to_series()
+    ok = ((on_days - dates) <= pd.Timedelta(days=_EUA_MAX_AGE)) | (on_days <= pause_end)
+    return vals.where(ok), dates.where(ok)
+
+
+def _date_problem(start, end, today, first_year):
+    """The message for a date range the page cannot show, or None (audit r2/44 #3: a reversed, early or future range
+    showed "German power prices are unavailable right now ... try again later")."""
+    if start > end:
+        return "The start date is after the end date. Choose a start date before the end date."
+    if end < pd.Timestamp(first_year, 1, 1).date():
+        return f"German power prices on this page start on 1 Jan {first_year}. Choose a later end date."
+    if start > today:
+        return f"The start date is after today ({today:%d %b %Y}), so there are no prices yet. Choose an earlier one."
+    return None
+
+
+def _old_inputs(ttf_date, eua_date, trade_day):
+    """The inputs older than the last weekday before delivery, named for the headline (audit r/40 #6)."""
+    return [f"the {name} price of {d:%a %d %b}" for name, d in (("gas", ttf_date), ("carbon", eua_date))
+            if pd.Timestamp(d).normalize() < pd.Timestamp(trade_day).normalize()]
+
+
+def _where_sentence(x, others, prev30, period_label):
+    """Where the day's peak spread `x` stands (audit r/14 #1): its rank among the other delivery days of the period,
+    and against the average of the previous 30 calendar days. '' when there is nothing to compare with."""
+    if not len(others):
+        return ""
+    hi = (others < x).mean() >= 0.5
+    out = (f" That is {'higher' if hi else 'lower'} than on {((others < x) if hi else (others > x)).mean():.0%} of "
+           f"delivery days in the {period_label}")
+    if not len(prev30):
+        return out + "."
+    above = x >= prev30.mean()
+    return (out + f" {'and' if hi == above else 'but'} {'above' if above else 'below'} the {prev30.mean():+.2f} €/MWh "
+            "average of the previous 30 calendar days.")
+
+
+def _peak_base_sentence(cheap_30, cheap_period, period_label):
+    """How often the peak block averaged below baseload, and why (audit r/15 #6, r/26 #8). Solar explains the summer
+    share only: on the 32 winter (Nov to Feb) delivery days of 2025-26 with a negative peak spread, the flexible plant's
+    run periods were mostly 06:00 to 10:00 and 15:00 to 22:00 Berlin time (20 Dec 2026 check on the page's data), so
+    when the recent share is low the sentence names the morning and evening price peaks instead."""
+    head = (f"In the last 30 calendar days the peak block averaged below baseload on {cheap_30:.0%} of delivery "
+            f"business days, in the {period_label} on {cheap_period:.0%}: " if pd.notna(cheap_30) else
+            f"On {cheap_period:.0%} of delivery business days in the {period_label}, the peak block averaged "
+            "below baseload: ")
+    solar_now = pd.notna(cheap_30) and cheap_30 >= 0.2
+    return (head + "from spring to autumn solar output pushes midday prices down. "
+            + ("That is why the flexible plant below can earn money when the peak spread is negative." if solar_now else
+               "With little solar, as now, the flexible plant below can still earn on days with a negative peak "
+               "spread, in the morning and evening price peaks."))
+
+
+def _coal_sentence(mix):
+    """Coal and gas shares of public net generation over the last 30 calendar days (power_data.generation_shares),
+    not of the year: the gas share is seasonal (30 days to 17 Dec 2026: gas 21.9%, lignite 16.0%, hard coal 8.7%;
+    1 Jan to 16 Dec 2026: gas 13.3%; audit r/15 #3). Without generation data, the dated 2026 figures (Energy-Charts,
+    1 Jan to 16 Dec 2026, 16 Dec 2026 audit). No free daily coal price may be shown publicly (Yahoo's API2 future MTF=F
+    has no price after 26 Dec 2025; ICE API2 needs an Argus/McCloskey licence), so there is no clean dark spread."""
+    pc = lambda x: "under 1%" if x < 0.01 else f"{x:.0%}"
+    mix_txt = (f"in the 30 calendar days to {mix[2]:%d %b}, lignite made {pc(mix[0]['lignite'])} and hard coal "
+               f"{pc(mix[0]['hard coal'])} of Germany's public net generation, gas {pc(mix[0]['gas'])}, oil "
+               f"{pc(mix[0]['oil'])}" if mix else
+               "in 2026 to 16 Dec, lignite made about 15% and hard coal about 7% of Germany's public net generation, "
+               "gas about 13%, oil under 1%")
+    return (f"Coal: {mix_txt} (Energy-Charts). In hours when coal sets the price, the gas spread is not the "
+            "price-setter's margin. There is no clean dark spread here: no free daily coal price may be shown publicly.")
+
+
+def _gas_weighted_sentence(vs_base, vs_peak):
+    """The answer to "Do gas plants run in the high-price hours?", by the sign of the two 30-day differences (audit
+    r/39 #3: from 15 Jun to 15 Jul 2026 the gas-weighted price was +54.3 €/MWh above the peak average, because midday
+    solar lowers the 08:00 to 20:00 average while gas plants run in the morning and evening; r/13 #5, r/14 #5: the
+    answer was only in the tooltip)."""
+    vs = {(True, True): "beat baseload and the peak price", (True, False): "beat baseload but not the peak price",
+          (False, True): "fell short of baseload but beat the peak price",
+          (False, False): "fell short of baseload and of the peak price"}[(vs_base > 0, vs_peak > 0)]
+    return (f"{'Yes' if vs_base > 0 else 'Not on average'}: weighted by their output, the price gas plants got {vs}, "
+            f"so the peak spread {'overstates' if vs_peak < 0 else 'understates'} what an average gas plant earned. ")
+
+
+def _gas_peak_help(vs_peak):
+    """The help of the 'minus peak price' figure, by its sign (audit r/39 #3)."""
+    return ("Average over delivery business days with complete generation data (it lags the price data by a few days). "
+            + ("Negative: the hours gas plants ran were cheaper on average than the 08:00 to 20:00 block, because they "
+               "also run at night." if vs_peak < 0 else
+               "Positive: gas plants ran more in hours priced above the 08:00 to 20:00 average, such as the morning "
+               "and evening when solar output is low."))
+# ─── End of page sentences ───
+
+
 ctx = common.context(warn_carbon=False)
 start_date, end_date = ctx.start_date, ctx.end_date
 
@@ -94,6 +213,16 @@ st.title("Power & Clean Spark Spread")
 st.markdown("Does a gas-fired plant in Germany cover its fuel and carbon costs over the peak block, "
             "and in the hours it would choose to run? How much can that margin move?")
 
+# ─── Dates: a reversed, early or future range gets its own message, not "prices unavailable" (audit r2/44 #3, #4) ───
+_today = common.berlin_today()
+_bad_dates = _date_problem(start_date, end_date, _today, power_data.FIRST_YEAR)
+if _bad_dates:
+    st.warning(_bad_dates)
+    st.stop()
+if end_date > _today:
+    st.caption(f"The end date is after today, so this page runs to today, {_today:%d %b %Y}.")
+    end_date = _today
+
 # ─── Data ───
 with st.spinner("Fetching German day-ahead power prices (ENTSO-E)..."):
     # Tomorrow's day-ahead prices are published around 13:00; include them when the range ends today.
@@ -121,21 +250,6 @@ if eua_auctions.empty:
     st.stop()
 if eua_errors:
     st.warning("Some years of EEX auction prices could not be loaded: " + "; ".join(eua_errors))
-
-
-def _last_before(series, days, max_age_days):
-    """For each day, the last value of `series` dated strictly before it, and that value's date.
-
-    Values older than `max_age_days` calendar days are not used (left missing)."""
-    s = series.dropna().sort_index()
-    pos = s.index.searchsorted(days, side="left") - 1
-    ok = pos >= 0
-    vals = pd.Series(np.nan, index=days)
-    dates = pd.Series(pd.NaT, index=days, dtype="datetime64[ns]")
-    vals[ok] = s.values[pos[ok]]
-    dates[ok] = s.index[pos[ok]]
-    too_old = (days.to_series() - dates) > pd.Timedelta(days=max_age_days)
-    return vals.mask(too_old), dates.mask(too_old)
 
 
 def _half(x):
@@ -168,7 +282,7 @@ def _build_frame(prices, ttf, eua):
     df["Power peak"] = daily["Peak"].reindex(days)
     df["Power base"] = daily["Base"].reindex(days)
     df["TTF"], df["TTF date"] = _last_before(ttf, days, _TTF_MAX_AGE)
-    df["EUA"], df["EUA date"] = _last_before(eua, days, _EUA_MAX_AGE)
+    df["EUA"], df["EUA date"] = _eua_for(eua, days)
     df = df.dropna(subset=["Power peak", "Power base", "TTF", "EUA"])
     if df.empty:
         return df, pd.Series(dtype=float)
@@ -218,7 +332,8 @@ def _cost(eff, frame):
 # Delivery business days (the peak block exists on weekdays only).
 df, cost = _build_frame(prices, ttf, eua_auctions)
 if len(df) < _LOOKBACK // 5:
-    st.warning("Not enough overlapping power, gas and carbon data for this date range; widen it.")
+    st.warning(f"Not enough overlapping power, gas and carbon data for this date range: the page needs at least "
+               f"{_LOOKBACK // 5} delivery business days (about 10 weeks). Widen it.")
     st.stop()
 
 # ─── Headline: latest delivery day ───
@@ -228,10 +343,25 @@ st.markdown(f"**Clean spark spread for delivery on {day:%a %d %b %Y}**")
 # The answer to the page's question in one sentence, before the figures (readability audit 2026-10-23, P-B4).
 # A negative spread is not a loss: it says the price did not cover fuel and carbon (the analyst rules, item 5).
 _covered = latest["CSS peak"] >= 0
-st.write(f"On {day:%a %d %b} the peak block {'covered' if _covered else 'did not cover'} the fuel and carbon cost of a "
-         f"50% (HHV) gas plant ({latest['CSS peak']:+.2f} €/MWh); "
-         + (f"the price covered it in {_hm(latest['Run hours'])} of the day." if latest["Run hours"] > 0
-            else "the price covered it in no period of the day."))
+# The day-ahead auction for this delivery day runs the calendar day before; gas and carbon trade on weekdays,
+# so the last trading day before the auction is the last weekday before the delivery day.
+_trade_day = pd.Timestamp(np.busday_offset(day.date(), -1, roll="backward"))
+last_year = df[df.index > day - pd.DateOffset(years=1)]
+has_year = df.index[0] <= day - pd.DateOffset(years=1)
+period_label = "last 12 months" if has_year else "selected range"
+# Tomorrow's delivery is written in the present tense (audit r/13 #7). An input older than the last weekday before
+# delivery is named in the headline itself (audit r/40 #6), e.g. carbon over EEX's year-end pause.
+_future = day.date() > _today
+_old = _old_inputs(latest["TTF date"], latest["EUA date"], _trade_day)
+_where = _where_sentence(latest["CSS peak"], last_year["CSS peak"].iloc[:-1],
+                         df.loc[(df.index > day - pd.Timedelta(days=30)) & (df.index < day), "CSS peak"], period_label)
+st.write(f"On {day:%a %d %b} the peak block "
+         + ({True: "covers", False: "does not cover"} if _future else {True: "covered", False: "did not cover"})[_covered]
+         + f" the fuel and carbon cost of a 50% (HHV) gas plant ({latest['CSS peak']:+.2f} €/MWh"
+         + (", with " + " and ".join(_old) if _old else "") + "); "
+         + (f"the price {'covers' if _future else 'covered'} it in {_hm(latest['Run hours'])} of the day."
+            if latest["Run hours"] > 0 else f"the price {'covers' if _future else 'covered'} it in no period of the day.")
+         + _where)
 # The gas price of the auction day comes after the 12:00 auction, and on a day like 4 Nov 2026 (TTF 92.07 to 85.03)
 # it moves the headline by 14 €/MWh. The spread on the last gas price before the auction goes next to it.
 _gas_day = pd.Timestamp(latest["TTF date"]).normalize()
@@ -276,13 +406,14 @@ if latest["Run hours"] > 0:
     h3.metric("Flexible plant, 50% efficiency (HHV)",
               f"{_hm(latest['Run hours'])} at {latest['Run spread']:+.2f} €/MWh",
               help=f"Hours of the day (any of the 24) where the price covered the fuel and carbon cost, and "
-                   "the average spread in those hours. It would start "
-                   + ({1: "once", 2: "twice"}.get(int(latest['Starts']), f"{int(latest['Starts'])} times"))
-                   + " that day; start-up costs are ignored.")
+                   "the average spread in those hours. "
+                   + ("It would not start that day: it runs on from the day before" if int(latest['Starts']) == 0 else
+                      "It would start " + {1: "once", 2: "twice"}.get(int(latest['Starts']),
+                                                                    f"{int(latest['Starts'])} times") + " that day")
+                   + ". With no minimum run time and no start-up costs, this is an upper bound.")
 else:
     h3.metric("Flexible plant, 50% efficiency (HHV)", "Stays off",
               help="No period of the day covered the fuel and carbon cost.")
-_today = common.berlin_today()
 # The front month comes from the exchange expiry rule; Yahoo's TTF=F can move to the next contract a few days
 # before the front one stops trading (24 Nov 2026: TTF=F showed Jan 27 while Dec 26 traded until 27 Nov).
 _hl = common.front_month_contract("TTF=F", latest["TTF date"])
@@ -293,9 +424,6 @@ _hl_contract = (f"TTF {_hl['delivery']:%b %y} future (front month)" if _hl["matc
                      f"{common.contract_expiry('TTF', pd.Timestamp(_hl_rule)):%d %b})" if _hl["matched"] else
                 f"TTF {_hl_rule:%b %y} future (front month by the exchange expiry rule; "
                 "this price could not be matched to a single monthly contract on Yahoo Finance)")
-# The day-ahead auction for this delivery day runs the calendar day before; gas and carbon trade on weekdays,
-# so the last trading day before the auction is the last weekday before the delivery day.
-_trade_day = pd.Timestamp(np.busday_offset(day.date(), -1, roll="backward"))
 
 
 # ─── Timing sentence (tests/test_power_timing.py runs this block on its own) ───
@@ -324,14 +452,19 @@ def _days_txt(first_after, last):
             f"any weekday from {d[0]:%a %d %b} to {d[-1]:%a %d %b}")
 
 
-def _timing_sentence(trade_day, ttf_day, eua_day, late_day=None, late_recent=False):
+def _timing_sentence(trade_day, ttf_day, eua_day, late_day=None, late_recent=False, eua_pause=None):
     """Which day the gas (TTF) and carbon (EUA) prices of a delivery day are from, against `trade_day`, the last
     weekday before the delivery day. `late_day` is the day NYMEX Brent has a price and TTF=F does not
     (common.ttf_row_late), `late_recent` whether that price can still arrive. The reason for using the auction day's
     gas close (Monday's power auctioned on Sunday; the close comes after the 12:00 auction) is given only when the
     gas price is from the trade day; otherwise the sentence says which weekdays have no price and that earlier ones
-    are used."""
+    are used. `eua_pause` is (last auction, first auction after it) when the carbon price is the last before EEX's
+    year-end pause (power_data.year_end_pause): then the sentence names the pause instead of the weekdays."""
     trade_day, ttf_day, eua_day = (pd.Timestamp(x).normalize() for x in (trade_day, ttf_day, eua_day))
+    pause = (f"EEX holds no EUA auction between {eua_pause[0]:%a %d %b} and {eua_pause[1]:%a %d %b %Y}"
+             if eua_pause is not None else None)
+    eua_days = _days_txt(eua_day, trade_day) if eua_day < trade_day else ""
+    no_eua = f"no EUA auction price in EEX's report for {eua_days}"
     gas_ok, eua_ok = ttf_day >= trade_day, eua_day >= trade_day
     if gas_ok and eua_ok:
         return (f"Both are taken from the last weekday before this delivery day, {trade_day:%a %d %b}. Monday's "
@@ -340,7 +473,7 @@ def _timing_sentence(trade_day, ttf_day, eua_day, late_day=None, late_recent=Fal
                 "close comes later, so the gas price is not the one a bidder saw at 12:00.")
     if gas_ok:
         return (f"Gas is taken from the last weekday before this delivery day, {trade_day:%a %d %b}, and carbon "
-                f"from the last auction before it (no auction price in EEX's report for {_days_txt(eua_day, trade_day)}). Monday's power is "
+                f"from the last auction before it ({pause + ", its year-end pause" if pause else f"no auction price in EEX's report for {eua_days}"}). Monday's power is "
                 "auctioned on Sunday, so Friday's prices are used; for Tuesday to Friday the gas price is from the day "
                 "of the 12:00 power auction itself, and the TTF close comes after the auction, so it is not the price a "
                 "bidder saw at 12:00.")
@@ -352,8 +485,11 @@ def _timing_sentence(trade_day, ttf_day, eua_day, late_day=None, late_recent=Fal
     if eua_ok:
         return (f"Carbon is taken from the last weekday before this delivery day, {trade_day:%a %d %b}, but gas is "
                 f"not: this page's data has {no_gas}, so an earlier gas price is used." + after)
+    if pause:
+        return (f"Neither is from the last weekday before this delivery day, {trade_day:%a %d %b}: {pause} (its "
+                f"year-end pause) and this page's data has {no_gas}, so the last earlier ones are used." + after)
     return (f"Neither is from the last weekday before this delivery day, {trade_day:%a %d %b}: this page's data has "
-            f"no EUA auction price in EEX's report for {_days_txt(eua_day, trade_day)} and {no_gas}, so the last earlier ones are used."
+            f"{no_eua} and {no_gas}, so the last earlier ones are used."
             + after)
 # ─── End of timing sentence ───
 
@@ -388,15 +524,13 @@ def _price_of(d, value_txt):
 _bz = (common.load_close("BZ=F", _trade_day.date() - pd.Timedelta(days=7), _today)
        if latest["TTF date"].normalize() < _trade_day else pd.Series(dtype=float))
 _from_txt = _timing_sentence(_trade_day, latest["TTF date"], latest["EUA date"],
-                             *_gas_late(latest["TTF date"], _trade_day, _bz))
+                             *_gas_late(latest["TTF date"], _trade_day, _bz),
+                             eua_pause=power_data.year_end_pause(eua_auctions, latest["EUA date"]))
 _ttf_txt = f"{latest['TTF']:.2f} €/MWh"
 common.fold_caption(f"Gas: {_hl_contract}, {_price_of(latest['TTF date'], _ttf_txt)}; not day-ahead gas, see Caveats. "
            f"Carbon: EEX auction of "
            f"{latest['EUA date']:%a %d %b} ({latest['EUA']:.2f} €/t). " + _from_txt, fold=False)
 
-last_year = df[df.index > day - pd.DateOffset(years=1)]
-has_year = df.index[0] <= day - pd.DateOffset(years=1)
-period_label = "last 12 months" if has_year else "selected range"
 eff_table = pd.DataFrame({
     _eff(e): [f"{latest[f'CSS peak {_eff(e)}']:+.2f}", f"{latest[f'CSS base {_eff(e)}']:+.2f}",
               f"{(last_year[f'CSS peak {_eff(e)}'] > 0).mean():.0%}"]
@@ -408,8 +542,7 @@ st.markdown("**By plant efficiency, higher heating value (HHV) basis** (S&P Glob
             "spreads at 45%, 50% and 60% HHV; 50% HHV is roughly 55% on a lower heating value basis)")
 st.table(eff_table)
 common.fold_caption(f"{period_label.capitalize()}: {last_year.index[0]:%d %b %Y} to {day:%d %b %Y}, "
-           f"{len(last_year)} delivery business days (days with no EUA auction in the previous two weeks, "
-           "around the year-end auction break, are left out)."
+           f"{len(last_year)} delivery business days."
            + (f" Over the whole selected range ({df.index[0]:%d %b %Y} to {day:%d %b %Y}), the peak spread "
               f"at 50% was positive on {(df['CSS peak'] > 0).mean():.0%} of days." if has_year else ""))
 
@@ -441,15 +574,7 @@ st.pyplot(fig1)
 _cheap_peak = (last_year["Power peak"] < last_year["Power base"]).mean()
 _last30 = last_year[last_year.index > last_year.index[-1] - pd.Timedelta(days=30)]
 _cheap_30 = (_last30["Power peak"] < _last30["Power base"]).mean() if len(_last30) else np.nan
-# The share is seasonal (16 Dec 2026 audit: 91% to 100% of days from April to September, 0% in December and January),
-# so the last 30 days are given next to the 12 months.
-common.fold_caption((f"In the last 30 days the peak block averaged below baseload on {_cheap_30:.0%} of delivery "
-                     f"business days, in the {period_label} on {_cheap_peak:.0%}: " if pd.notna(_cheap_30) else
-                     f"On {_cheap_peak:.0%} of delivery business days in the {period_label}, the peak block averaged "
-                     "below baseload: ")
-           + "solar output pushes prices down around midday from spring to autumn, so the 08:00 to 20:00 block "
-           "is not always the expensive part of the day. That is why the flexible plant below can earn "
-           "money when the peak spread is negative.", fold=False)
+common.fold_caption(_peak_base_sentence(_cheap_30, _cheap_peak, period_label), fold=False)
 
 # ─── Chart 2: decomposition ───
 st.subheader("What Drives the Spread")
@@ -466,14 +591,12 @@ ax2.set_title("Spread = power price − fuel cost − carbon cost")
 ax2.legend(fontsize=8, loc="upper left")
 plt.tight_layout()
 st.pyplot(fig2)
-# Coal (16 Dec 2026 audit): German public net generation from 1 Jan to 16 Dec 2026, Energy-Charts (Fraunhofer ISE):
-# lignite 15.2%, hard coal 6.6%, fossil gas 13.3%, oil 0.6%. No free daily coal price may be shown publicly (Yahoo's
-# API2 future MTF=F has no price after 26 Dec 2025; ICE API2 needs an Argus/McCloskey licence), so there is no clean
-# dark spread here.
-common.fold_caption("Coal: in 2026 to 16 Dec, lignite made about 15% and hard coal about 7% of Germany's public net "
-                    "generation, gas about 13%, oil under 1% (Energy-Charts). In hours when a coal plant sets the "
-                    "price, the gas spread is not the margin of the plant setting it. There is no clean dark spread "
-                    "here: no free daily coal price may be shown publicly.", fold=False)
+# Generation mix and gas-fired output (Energy-Charts public_power), loaded here for the coal shares and used again for
+# the gas-weighted price below.
+with st.spinner("Fetching German generation (Energy-Charts)..."):
+    gen, gen_errors = power_data.load_generation(day - pd.Timedelta(days=120), day)
+gas_mw = gen["gas"].dropna()
+common.fold_caption(_coal_sentence(power_data.generation_shares(gen)), fold=False)
 
 # ─── What a flexible plant earns, and what gas plants actually captured ───
 st.subheader("What a Flexible Plant Earns")
@@ -489,7 +612,7 @@ _x = np.arange(len(by_q))
 axq1.bar(_x, by_q["margin"] / 1e6, color="seagreen")
 axq1.set_ylabel("€m")
 axq1.set_title(f"{PLANT_MW} MW flexible plant at 50% HHV: gross margin per quarter, an upper bound "
-               "(no start-up costs or minimum run times; delivery business days with an EUA price only)")
+               "(no start-up costs or minimum run times)")
 axq2.bar(_x, by_q["peak"], color=np.where(by_q["peak"] > 0, "green", "red"), alpha=0.6)
 axq2.axhline(0, color="black", linewidth=0.8)
 axq2.set_ylabel("€/MWh")
@@ -514,13 +637,12 @@ else:
 _full_q = by_q[[not (p == by_q.index[-1] and day < p.end_time.normalize()) for p in by_q.index]]
 _bars_txt = (f"; the full quarters shown range from €{_full_q['margin'].min() / 1e6:.1f}m to "
              f"€{_full_q['margin'].max() / 1e6:.1f}m" if len(_full_q) else "")
-common.fold_caption("The bars are an upper bound: the plant runs only in the periods whose price covers its fuel and "
-           "carbon cost and pays nothing to start or stop.")
+common.fold_caption("The bars are an upper bound: the plant runs in every period priced above its fuel and carbon cost, "
+           "with no minimum run time and no start-up costs.")
 _folded("How the margin is built", "By construction this margin cannot be negative: the plant runs in exactly the periods whose "
            "price covers its fuel and carbon cost (as a unit offering at that cost would be dispatched in the "
            "auction) and pays nothing to start, stop or stay on, so the bars are an upper bound, not a finding "
-           "about what gas plants earn. Days with no EUA auction in the previous two weeks (around the year-end "
-           "auction break) are left out, so first quarters have fewer days than the others."
+           "about what gas plants earn."
            + (" From 2025Q4 prices are per 15 minutes instead of hourly; the finer periods alone raise the margin "
               + (f"by {_res_lo:.0f}%" if f"{_res_lo:.0f}" == f"{_res_hi:.0f}" else f"by {_res_lo:.0f} to {_res_hi:.0f}%")
               + " (the same prices averaged to hours, 2025Q4 onwards), so quarters "
@@ -535,8 +657,6 @@ _folded("How the margin is built", "By construction this margin cannot be negati
            f"converted to euros or to today's prices{_bars_txt}). Real plants avoid this by running through some "
            "loss-making hours or keeping a minimum output.")
 
-with st.spinner("Fetching German gas-fired generation (Energy-Charts)..."):
-    gas_mw, gen_errors = power_data.load_gas_generation(day - pd.Timedelta(days=120), day)
 captured = power_data.gas_weighted_price(prices, gas_mw)
 if captured.empty:
     common.fold_caption("German gas-fired generation could not be loaded, so the gas-weighted price is not shown."
@@ -551,27 +671,19 @@ else:
         last30 = cmp[cmp.index > cmp.index[-1] - pd.Timedelta(days=30)]
         _vs_base = (last30['Gas-weighted'] - last30['Base']).mean()
         _vs_peak = (last30['Gas-weighted'] - last30['Peak']).mean()
-        # Stated from the two numbers below, not assumed (16 Dec 2026 audit: the old fixed sentence "more when prices
-        # were high" stood next to -37.56 against the peak).
-        _gm_txt = ((f"German gas plants produced in every period of the last 90 days (lowest output "
-                    f"{_gm.min():,.0f} MW), so they also run outside the peak block. " if len(_gm) and _gm.min() > 0
-                    else "")
-                   + f"Over the last 30 days the price weighted by their output was {_vs_base:+.2f} €/MWh against "
-                   f"the 24-hour average and {_vs_peak:+.2f} against the 08:00 to 20:00 average"
-                   + (", so the peak spread overstates what an average gas plant earned. " if _vs_peak < 0 else ". "))
-        common.fold_caption("A check on the peak block: " + _gm_txt +
+        _to = f"30 calendar days to {cmp.index[-1]:%d %b}"
+        _conc = _gas_weighted_sentence(_vs_base, _vs_peak)
+        _gm_txt = (f"German gas plants produced in every period of the last 90 days (lowest output "
+                   f"{_gm.min():,.0f} MW), so they also run outside the peak block. " if len(_gm) and _gm.min() > 0
+                   else "")
+        common.fold_caption(_conc + _gm_txt +
                    "It is a day-ahead capture price, not what the plants sold at: output sold forward "
                    "earns the forward price instead. Generation: Energy-Charts (Fraunhofer ISE) public net generation, fossil gas; "
                    "power plants for the public supply only, industrial self-generation not included.")
-        _to = f"30 days to {cmp.index[-1]:%d %b}"
         g1, g2 = st.columns(2)
-        g1.metric(f"Gas-output-weighted price minus peak price, {_to}",
-                  f"{(last30['Gas-weighted'] - last30['Peak']).mean():+.2f} €/MWh",
-                  help="Average over delivery business days with complete generation data (it lags the "
-                       "price data by a few days). Negative: the hours gas plants ran were cheaper on average than "
-                       "the 08:00 to 20:00 block, because they also run at night.")
-        g2.metric(f"Gas-output-weighted price minus baseload price, {_to}",
-                  f"{(last30['Gas-weighted'] - last30['Base']).mean():+.2f} €/MWh")
+        g1.metric(f"Gas-output-weighted price minus peak price, {_to}", f"{_vs_peak:+.2f} €/MWh",
+                  help=_gas_peak_help(_vs_peak))
+        g2.metric(f"Gas-output-weighted price minus baseload price, {_to}", f"{_vs_base:+.2f} €/MWh")
         fig_g, ax_g = plt.subplots(figsize=(14, 3.5))
         ax_g.plot(cmp.index, cmp["Gas-weighted"], color="firebrick", linewidth=1.2,
                   label="Weighted by actual gas-fired output (capture price)")
@@ -649,7 +761,9 @@ def _fall_backtest(changes, window=250, tail=250):
 
 
 r1, r2, r3 = st.columns(3)
-r1.metric("30-day volatility of the day-on-day change in peak spread (last 30 changes)", f"{css_vol_now:.2f} €/MWh",
+_vol_from = df["dCSS"].iloc[-30:].index[0]   # the rolling window of "dCSS vol" is the last 30 rows
+r1.metric(f"Volatility of the last 30 day-on-day changes in the peak spread ({_vol_from:%d %b} to {day:%d %b})",
+          f"{css_vol_now:.2f} €/MWh",
           help="Standard deviation of the last 30 day-on-day changes (consecutive delivery business days).")
 r2.metric(f"1-in-20 day-on-day fall in the peak spread (last {len(recent)} changes)", f"{css_fall95:.2f} €/MWh",
           help=f"5th percentile of the last {len(recent)} day-on-day changes in the peak spread at 50%, shown as "
@@ -663,7 +777,7 @@ r3.metric(f"1-in-20 day-on-day fall in the {PLANT_MW} MW flexible plant's daily 
 _last30_chg = df["dCSS"].dropna().tail(30)
 if len(_last30_chg) and css_vol_now > css_fall95:
     _big = _last30_chg.abs().sort_values(ascending=False).head(4).sort_index()
-    common.fold_caption("The 30-day volatility is above the 1-in-20 fall because the last 30 changes include a few very "
+    common.fold_caption("This volatility is above the 1-in-20 fall because the last 30 changes include a few very "
                         "large ones: " + ", ".join(f"{d:%d %b} {v:+.0f}" for d, v in _last30_chg[_big.index].items())
                         + f" €/MWh in the peak spread. The 1-in-20 fall is the 5th percentile of {len(recent)} changes "
                         "and moves little with a few days.", fold=False)
@@ -747,7 +861,7 @@ _vol = common.break_gaps(df["dCSS vol"])
 ax3.plot(_vol.index, _vol.values, color="purple", linewidth=1)
 ax3.fill_between(_vol.index, _vol.values, 0, color="purple", alpha=0.1)
 ax3.set_ylabel("€/MWh")
-ax3.set_title("30-day volatility of the day-on-day change in the peak clean spark spread (50%)")
+ax3.set_title("Volatility of the last 30 day-on-day changes in the peak clean spark spread (50%), rolling")
 plt.tight_layout()
 st.pyplot(fig3)
 
@@ -1059,5 +1173,6 @@ for _y, _s in sorted(power_sources.items()):
 _src = "; ".join(f"{s} ({ys[0]}{' to ' + str(ys[-1]) if len(ys) > 1 else ''})" for s, ys in _by_source.items())
 common.fold_caption(f"Power, DE-LU day-ahead: {_src}.")
 common.fold_caption(f"EUA: EEX primary-auction clearing prices, €/tCO2 ({eua_auctions.index.min():%d %b %Y} to "
-           f"{eua_auctions.index.max():%d %b %Y}), carried forward at most two weeks between auctions. The "
+           f"{eua_auctions.index.max():%d %b %Y}), carried forward at most two weeks between auctions and through EEX's "
+           "year-end pause. The "
            "auction is for spot allowances, so it can differ from the December future the market quotes.")
