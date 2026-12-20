@@ -598,6 +598,9 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if ticker == "BZ=F" and not own_used and len(price) >= 7:
         rolls = sorted(set(rolls) | set(brent_roll_days(price.index[-7:])))
     in_5 = [d for d in rolls if len(price) >= 6 and d > price.index[-6]]
+    # The two changes as shown, for the Market page's "Is this move unusual?" line (None: not shown).
+    core['header_moves'] = dict(day=last_day, ret_1=ret_1, roll_1=last_day in rolls, roll_5=bool(in_5),
+                                ret_5=(last / float(price.iloc[-6]) - 1) * 100 if len(price) >= 6 else None)
     bits = [early_note] if early_note else []
     if last_day in rolls and not early_note:
         bits.append(f"{last_day:%d %b} is a contract roll day, so part of the 1-day change is the price gap between "
