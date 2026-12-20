@@ -723,6 +723,8 @@ def test_reverse_sentence_leads_with_the_price_level():
                     "€67.00/MWh to about €16.15/MWh (-76%). TTF Natural Gas goes beyond its worst 10-day fall in the "
                     "data (-57.6%, ending 21 Mar 2022).")
     assert "Mahalanobis" not in line and "sum of daily returns" not in line
+    within = common.reverse_sentence(names, dict(_rev_ttf(), r=np.array([-0.5, -0.007, 0.017])), prices, _SUMM_TTF)
+    assert within.endswith("(-50%). That is within its worst 10-day fall in the data (-57.6%).")
 
 
 def test_reverse_rows_give_prices_and_worst_moves():

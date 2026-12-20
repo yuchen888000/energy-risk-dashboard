@@ -1729,13 +1729,15 @@ else:
     # Which covariance each narrative row used: the stress period's or the last 3 years', whichever loses more.
     _by_cov = {c: [h["name"] for h in _hypo if h.get("cov") == c] for c in ("stress", "recent")}
     _and = lambda xs: " and ".join(", ".join(xs).rsplit(", ", 1))
-    _cov_txt = ", and ".join(f"{lab} for {_and(_by_cov[c])}" for c, lab in
-                             (("recent", f"the last 3 years' (since {_recent_from:%d %b %Y})"),
-                              ("stress", "the stress period's")) if _by_cov[c])
+    _labs = {"recent": f"the last 3 years' (since {_recent_from:%d %b %Y})" if _recent_from is not None else "",
+             "stress": "the stress period's"}
+    _main = max(_by_cov, key=lambda c: len(_by_cov[c]))
+    _other = "recent" if _main == "stress" else "stress"
+    _cov_txt = (f": {_labs[_main]}" + (f", except {_labs[_other]} for {_and(_by_cov[_other])}"
+                                         if _by_cov[_other] else "")) if _by_cov[_main] else ""
     common.fold_caption("[W] worst 10-day move in the data. [B] severity borrowed from Brent. [C] conditional mean "
-                        "given the scenario's core moves, under the covariance worse for the book"
-                        + (f". It is {_cov_txt}" if _cov_txt else "") + ". A [C] move larger than the instrument's "
-                        "own worst is cut to it [W]. The x VaR 95% limit (1-day) column is only a sense of scale: "
+                        "given the scenario's core moves, under the covariance worse for the book" + _cov_txt
+                        + ", and cut to [W] where larger. The x VaR 95% limit (1-day) column is only a sense of scale: "
                         "the limit is for 1 day and the scenarios for 10."
                         + common._nonpos_note([k for k in positions if positions[k]], _summ), fold=False)
     common.fold_caption(("[B]: " + f"{_ref['k_up']:.1f} (rises) and {_ref['k_down']:.1f} (falls) standard deviations "

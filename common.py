@@ -3160,7 +3160,12 @@ def reverse_sentence(names, rev, prices=None, summ=None):
         out += " " + " ".join(f"{k} goes beyond its worst 10-day {'fall' if r < 0 else 'rise'} in the data "
                               f"({w:+.1%}, ending {e:%d %b %Y})." for k, r, w, e in over)
     elif summ and all(names[i] in summ for i in legs):
-        out += " That is within each leg's worst 10-day move in the data."
+        if len(legs) == 1:
+            r, sm = rev["r"][legs[0]], summ[names[legs[0]]]
+            out += (f" That is within its worst 10-day {'fall' if r < 0 else 'rise'} in the data "
+                    f"({sm['down'] if r < 0 else sm['up']:+.1%}).")
+        else:
+            out += " Each of these is within its worst 10-day move in the data."
     return out
 
 
