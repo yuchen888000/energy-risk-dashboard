@@ -168,3 +168,17 @@ def test_gas_weighted_price_complete_days_only():
     prices = pd.Series(np.arange(len(gas), dtype=float), index=gas.index)
     out = power_data.gas_weighted_price(prices, gas)
     assert list(out.index) == [pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-02")]
+
+
+def test_peak_wind_weekday_peak_hours_complete_days_only():
+    # Wind 10 GW outside 08:00 to 20:00 and 2 GW inside on Thu 03 Dec 2026; Fri 04 Dec is a part day (lag), the
+    # weekend has no peak block; shares are unchanged by the wind column.
+    days = pd.date_range("2026-12-03", "2026-12-06", freq="D")
+    g = _gen(days, drop_last_day_from="2026-12-04 12:00")
+    g["wind"] = 10000.0
+    g.loc[power_data.is_peak(g.index), "wind"] = 2000.0
+    w = power_data.peak_wind(g)
+    assert list(w.index) == [pd.Timestamp("2026-12-03")] and w.iloc[0] == pytest.approx(2.0)
+    assert power_data.peak_wind(g.drop(columns="wind")).empty
+    shares, _, _ = power_data.generation_shares(g)
+    assert set(shares) == {"gas", "lignite", "hard coal", "oil"}
