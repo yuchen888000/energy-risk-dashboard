@@ -138,7 +138,8 @@ def test_event_groups_on_the_risk_page():
             assert list(ev) == sorted(ev)
         else:   # Brent: the oil events and the tanker strikes, not the carbon-market dates or the diesel ones
             assert {"2026-04-08", "2026-09-08", "2022-12-05"} <= set(ev)
-            assert not {"2021-07-14", "2024-01-01", "2026-01-01", "2023-02-05", "2026-07-08"} & set(ev)
+            assert not {"2021-07-14", "2024-01-01", "2026-01-01", "2023-02-05"} & set(ev)
+            assert "diesel" not in ev["2026-07-08"]   # the oil label, not the diesel group's
     for name, has, hasnt in (("TTF Natural Gas", "2022-09-26", "2022-12-05"),
                              ("EU Carbon ETC", "2023-04-18", "2026-09-08")):
         com = next(v for k, v in _COMS.items() if k.startswith(name.split()[0]))

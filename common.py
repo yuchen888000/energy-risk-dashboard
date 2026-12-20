@@ -38,7 +38,7 @@ CARBON_CANDIDATES = [
         "pure_eu": True,
         "note": ("WisdomTree Carbon ETC, USD line on the LSE (the GBP line is CARP). It tracks ICE "
                  "EUA futures, but the quote is an ETC share price in USD, not €/tCO2, so its "
-                 "returns also carry EUR/USD moves, roll yield and fees. This page starts on 1 Sep 2021: WisdomTree "
+                 "returns also carry EUR/USD moves, roll yield and fees. The ETC's series here starts on 1 Sep 2021: WisdomTree "
                  "gives 24 Aug 2021 as the ETC's inception date, so Yahoo's earlier CARB.L prices are not this ETC."),
     },
     {
@@ -570,11 +570,34 @@ def show_price_header(core, ticker, name, unit, end_date, start):
                           f"Finance's continuous series (`{ticker}`) shows on {last_day:%d %b}. The front month by the "
                           f"exchange expiry rule is {_fm}, trading until {hc['expiry']:%d %b}, and it has no price on "
                           f"Yahoo Finance for {last_day:%d %b}.{_ol}")
+    _hg_month, _hg_note, _hg_own = None, "", ""
+    if ticker == "HG=F":
+        # Copper: the contract Yahoo's settled row shows (it moved to the most active contract before the front one
+        # stopped trading on 18 Dec 2026), the front month in its delivery month, and the most active contract.
+        _hi = hg_header_note(price, *hg_contracts(berlin_today()))
+        _hg_month = _hi['shown'] or _hi['front']
+        _sym = f"HG{MONTH_CODES[_hg_month.month - 1]}{_hg_month.year % 100:02d}.CMX" if _hg_month else None
+        _c = hg_contracts(berlin_today())[0]
+        if _hi['shown'] and _hi['prev_shown'] != _hi['shown'] and _sym in _c:
+            _own = _c[_sym].dropna()
+            _own = _own[_own.index <= last_day]
+            if len(_own) >= 2 and _own.index[-1] == last_day:
+                price, own_used = _own, True   # the shown contract's own moves, not the gap between two contracts
+                _hg_own = f" The changes above are the {_hi['shown']:%b %y} contract's own."
+        _f = _hi['front']
+        if _f is not None and _hi['shown'] and _hi['shown'] != _f and len(_hi['own']) and _hi['own'].index[-1] == last_day:
+            _hg_note = (f"Yahoo Finance's series shows the {_hi['shown']:%b %y} contract on {last_day:%d %b}; the front "
+                        f"month, {_f:%b %y}, is in its delivery month, trades until {hg_expiry(_f):%d %b} and settled "
+                        f"{float(_hi['own'].iloc[-1]):.4f}." + _hg_own)
+        elif _f is not None and _f.month == last_day.month and _f.year == last_day.year:
+            _hg_note = (f"{_f:%b %y} is in its delivery month (trading until {hg_expiry(_f):%d %b})"
+                        + (f"; the most active contract, {_hi['active'][0]:%b %y}, settled {_hi['active'][1]:.4f}."
+                           if _hi['active'] and _hi['active'][0] != _f else "."))
     last = float(price.iloc[-1])
     ret_1 = (last / float(price.iloc[-2]) - 1) * 100
     _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
     _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
-              else f"{_kind}, {hg_front_delivery(last_day):%b %y} contract ({last_day:%d %b})" if ticker == "HG=F"
+              else f"{_kind}, {_hg_month:%b %y} contract ({last_day:%d %b})" if _hg_month
               else f"{_kind} ({last_day:%d %b})")
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
@@ -598,7 +621,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if ticker == "BZ=F" and not own_used and len(price) >= 7:
         rolls = sorted(set(rolls) | set(brent_roll_days(price.index[-7:])))
     in_5 = [d for d in rolls if len(price) >= 6 and d > price.index[-6]]
-    bits = [early_note] if early_note else []
+    bits = [b for b in (early_note, _hg_note) if b]
     if last_day in rolls and not early_note:
         bits.append(f"{last_day:%d %b} is a contract roll day, so part of the 1-day change is the price gap between "
                     "two contracts.")
@@ -664,6 +687,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if var_99 is not None and ret_1 < var_99 and last_day not in rolls:
         st.markdown(f"⚠️ **{name} fell {abs(ret_1):.2f}% on {last_day:%d %b}**, beyond its 1-day VaR 99% of "
                     f"{var_99:.2f}% (last {core['var_days']} trading days).")
+    return dict(last=last, day=last_day)
 
 
 def _raw_close(ticker, start, end):
@@ -1729,6 +1753,113 @@ def crack_spread(ho, bz):
     return (both['HO'] * GALLONS_PER_BARREL - both['BZ']).rename('Crack')
 
 
+def on_rule_front(close, batch, ticker):
+    """`close` (a continuous series such as BZ=F or HO=F) with each day on which the series already shows a later
+    contract than the front month by the exchange rule (match_front_contract against front_by_rule) replaced by the
+    front contract's own close from the same download (`batch`, shared_download(ticker, ...)). BZ=F moved to Mar 27
+    on 17 Dec 2026 while Feb 27 traded until 30 Dec, and HO=F to Feb 27 on 18 Dec while Jan 27 traded until 31 Dec:
+    a crack spread of the two series would then mix delivery months. Days the batch cannot match (older than its
+    monthly contracts) are left as they are. Returns (series, replaced days)."""
+    out = pd.Series(close, dtype=float).copy()
+    replaced = []
+    if batch is None or ticker not in batch or ticker not in CURVE_ROOTS:
+        return out, replaced
+    root = CURVE_ROOTS[ticker][0]
+    have = [c for c in batch.columns if c != ticker]
+    first = batch[have].dropna(how='all').index.min() if have else pd.NaT
+    if pd.isna(first):
+        return out, replaced
+    for d in out.index[out.index >= first]:
+        if d not in batch.index:
+            continue
+        sym = match_front_contract(batch, ticker, d)
+        front = front_by_rule(root, d)
+        rule = contract_symbol(root, front) if front is not None else None
+        if sym is not None and rule is not None and sym != rule and rule in batch and pd.notna(batch.at[d, rule]):
+            out[d] = float(batch.at[d, rule])
+            replaced.append(d)
+    return out, replaced
+
+
+def crack_roll_days(index):
+    """Days of a crack-spread series on which a leg's continuous series can splice two contracts: a NY Harbor ULSD or
+    ICE Brent contract's last trading day (an expiring contract can be squeezed: Brent May 26 settled 118.35 on
+    31 Mar 2026 while June was 103.97) and the first trading day after it, when the series moves to the next contract
+    (HO=F 1 Nov 2022: -13.6%, the December contract -1.4%)."""
+    idx = pd.DatetimeIndex(index)
+    if len(idx) == 0:
+        return idx
+    norm = idx.normalize()
+    out = set(rule_roll_days("HO", idx))
+    for m in pd.period_range(idx.min().to_period('M'), idx.max().to_period('M') + 3, freq='M'):
+        exp = contract_expiry("BZ", m.to_timestamp()).normalize()
+        pos = norm.searchsorted(exp, side='left')
+        if pos < len(idx) and norm[pos] == exp:
+            out.add(norm[pos])
+    out |= set(brent_roll_days(idx).normalize())
+    return idx[norm.isin(list(out))]
+
+
+def without_roll_days(returns, roll_days, min_days=100):
+    """(returns without `roll_days`, how many were left out, VaR 99% of the rest in %) for the VaR section; the VaR is
+    None when no roll day is in `returns` or fewer than `min_days` remain, and everything is (None, 0, None) without
+    roll days. Same quantile rule as the headline VaR (np.percentile, linear interpolation)."""
+    if roll_days is None:
+        return None, 0, None
+    r = pd.Series(returns).dropna()
+    ex = r[~r.index.normalize().isin(pd.DatetimeIndex(roll_days).normalize())]
+    n = len(r) - len(ex)
+    return ex, n, (float(np.percentile(ex, 1) * 100) if n and len(ex) >= min_days else None)
+
+
+def value_ago(series, day, months=1):
+    """(date, value) of `series` on the last day at or before `day` minus `months`, or None."""
+    s = pd.Series(series).dropna()
+    past = s[s.index <= pd.Timestamp(day) - pd.DateOffset(months=months)]
+    return (past.index[-1], float(past.iloc[-1])) if len(past) else None
+
+
+def price_position(close, last_day=None, last=None):
+    """Where the latest close sits: dict(last, day, hi, hi_day, lo, lo_day over the 12 months to `last_day`, ref = the
+    median close of Oct to Dec 2025, the quarter the volatility heading uses as its reference), or None with under 2
+    closes. `ref` is None before that quarter is complete or with under 40 closes in it. The continuous series is
+    used, so a level of months ago can be another contract (a winter TTF contract against a summer one)."""
+    s = pd.Series(close, dtype=float).dropna()
+    s = s[s > 0]
+    if last_day is not None:
+        s = s[s.index <= pd.Timestamp(last_day)]
+    if len(s) < 2:
+        return None
+    if last is not None:   # the price header's figure for the same day (a front contract's own close)
+        s.iloc[-1] = float(last)
+    day = s.index[-1]
+    yr = s[s.index > day - pd.DateOffset(years=1)]
+    q = s[(s.index >= PREWAR_START) & (s.index <= PREWAR_END)]
+    return dict(last=float(s.iloc[-1]), day=day, hi=float(yr.max()), hi_day=yr.idxmax(), lo=float(yr.min()),
+                lo_day=yr.idxmin(), ref=float(q.median()) if day > PREWAR_END and len(q) >= 40 else None)
+
+
+def price_position_line(pos, dec=2, level_name="the pre-war level"):
+    """'Price: x% below the 12-month high (h, dd Mon yy), y% above the low (l, dd Mon yy), z% above the pre-war level
+    (median close of Oct to Dec 2025, r).' `level_name` is the volatility heading's name for that quarter
+    (vol_summary), so the page uses one name for it."""
+    if pos is None:
+        return ""
+
+    def _pct(a, b):
+        return (a / b - 1) * 100
+    parts = ["at its 12-month high" if pos['last'] >= pos['hi'] else
+             f"{abs(_pct(pos['last'], pos['hi'])):.0f}% below the 12-month high ({pos['hi']:.{dec}f}, "
+             f"{pos['hi_day']:%d %b %y})",
+             "at its 12-month low" if pos['last'] <= pos['lo'] else
+             f"{_pct(pos['last'], pos['lo']):.0f}% above the low ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %y})"]
+    if pos['ref'] is not None:
+        _w = _pct(pos['last'], pos['ref'])
+        _what = "median close" if "Oct to Dec 2025" in level_name else "median close of Oct to Dec 2025"
+        parts.append(f"{abs(_w):.0f}% {'above' if _w >= 0 else 'below'} {level_name} ({_what}, {pos['ref']:.{dec}f})")
+    return f"Price on {pos['day']:%d %b}: " + ", ".join(parts) + "."
+
+
 # One dated line per commodity on what to watch next, with the date it was checked. Sources: EIA Weekly Petroleum
 # Status Report (Wednesdays); Russian government order on the diesel export ban to 31 Jan 2027 (Moscow Times 30 Sep
 # 2026, Enerdata 4 Nov 2026); US refined copper duty: proclamation of 30 Jul 2025 (govinfo DCPD-202500810), no decision
@@ -1753,9 +1884,66 @@ def hg_front_delivery(day):
     against the single-contract closes)."""
     d = pd.Timestamp(day).normalize()
     m = d.to_period('M').to_timestamp()
+    return m if d <= hg_expiry(m) else (m + pd.DateOffset(months=1))
+
+
+def hg_expiry(delivery):
+    """Last trading day of a COMEX copper contract: the third last business day of its delivery month (rule 111102.E)."""
+    m = pd.Timestamp(delivery).to_period('M').to_timestamp()
     last = np.busday_offset((m + pd.offsets.MonthEnd(0)).date(), 0, roll='backward', busdaycal=NYMEX_BDAYS)
-    expiry = pd.Timestamp(np.busday_offset(last, -2, busdaycal=NYMEX_BDAYS))
-    return m if d <= expiry else (m + pd.DateOffset(months=1))
+    return pd.Timestamp(np.busday_offset(last, -2, busdaycal=NYMEX_BDAYS))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def hg_contracts(today):
+    """Closes and volumes of the COMEX copper monthly contracts from this month to five months ahead (HGZ26.CMX, ...),
+    weekend rows dropped, as (closes, volumes); two empty frames when Yahoo gives nothing."""
+    t = pd.Timestamp(today)
+    syms = [f"HG{MONTH_CODES[p.month - 1]}{p.year % 100:02d}.CMX"
+            for p in pd.period_range(t.to_period('M'), t.to_period('M') + 5, freq='M')]
+    try:
+        d = yf.download(syms, start=t - pd.Timedelta(days=21), progress=False)
+        c, v = d['Close'], d['Volume']
+        keep = c.index.dayofweek < 5
+        return c[keep], v[keep]
+    except Exception as e:
+        print(f"[copper contracts] {e!r}", flush=True)
+        return pd.DataFrame(), pd.DataFrame()
+
+
+def hg_header_note(hg, closes, volumes):
+    """What the copper header needs beyond the rule's front month, from the contracts' own closes (hg_contracts):
+    dict(shown = delivery month of the contract whose close equals HG=F's on the last day (None if none or several),
+    prev_shown = the same for the day before, front = the front month by COMEX rule 111102.E, own = that contract's
+    closes, active = (delivery month, close) of the contract with the largest volume on the last day). Yahoo's settled
+    HG=F rows followed Dec 26 to 17 Dec 2026 and Mar 27, the most active contract, on 18 Dec, while Dec 26 traded
+    until 29 Dec: the label and the 1-day change must then name the contract shown."""
+    hg = pd.Series(hg, dtype=float).dropna()
+    out = dict(shown=None, prev_shown=None, front=None, own=pd.Series(dtype=float), active=None)
+    if len(hg) < 2:
+        return out
+    day, prev = hg.index[-1], hg.index[-2]
+    out['front'] = pd.Timestamp(hg_front_delivery(day)).date()
+
+    def _month(sym):
+        return dt.date(2000 + int(sym[3:5]), MONTH_CODES.index(sym[2]) + 1, 1)
+
+    def _match(d):
+        if closes is None or d not in closes.index:
+            return None
+        hits = [c for c in closes.columns if pd.notna(closes.at[d, c]) and abs(closes.at[d, c] - hg[d]) < 5e-5]
+        return _month(hits[0]) if len(hits) == 1 else None
+    out['shown'], out['prev_shown'] = _match(day), _match(prev)
+    if closes is not None and len(closes.columns):
+        fsym = f"HG{MONTH_CODES[out['front'].month - 1]}{out['front'].year % 100:02d}.CMX"
+        if fsym in closes:
+            out['own'] = closes[fsym].dropna()
+            out['own'] = out['own'][out['own'].index <= day]
+        if volumes is not None and day in volumes.index and volumes.loc[day].notna().any():
+            a = volumes.loc[day].idxmax()
+            if pd.notna(closes.at[day, a]):
+                out['active'] = (_month(a), float(closes.at[day, a]))
+    return out
 
 
 def watch_line(ticker):
@@ -2155,7 +2343,8 @@ def forward_curve(root, n=12, today=None):
 
     empty = pd.DataFrame(columns=['Contract', 'Delivery', 'Price', 'Last trade', 'Last hour', 'Front since', 'Note'])
     try:
-        data = yf.download(list(symbols), start=today - dt.timedelta(days=21), progress=False)
+        # 45 days: the front and back contracts' closes of about a month ago, for the spread a month ago.
+        data = yf.download(list(symbols), start=today - dt.timedelta(days=45), progress=False)
     except Exception:
         return empty
     if data is None or data.empty or 'Close' not in data:
@@ -2222,9 +2411,45 @@ def forward_curve(root, n=12, today=None):
             _cd = _have.index[-1]
             df['Common day'] = _cd
             df['Common price'] = [float(_have.at[_cd, c]) for c in df['Contract']]
+    df['Ago day'], df['Ago price'] = pd.NaT, np.nan
+    if len(df) >= 2:
+        _ref = df['Common day'].iloc[0] if pd.notna(df['Common day'].iloc[0]) else df['Last trade'].max()
+        _ago = curve_month_ago(closes, list(df['Contract']), _ref)
+        if _ago is not None:
+            df['Ago day'], df['Ago price'] = _ago[0], _ago[1]
     df['Last hour'] = _last_hours(list(df['Contract']))
     df['Front since'] = _front_move_since(df)
     return df
+
+
+def curve_one_day(curve):
+    """True when the curve should be drawn from the closes of its 'Common day' (the last day every contract has one):
+    the contracts' latest prices are from different days and at least half of them, or the front or the last
+    contract, are behind the latest day (Brent on 17 Dec 2026: 8 of 12 of 16 Dec, which drew May 27 below Jun 27).
+    A single thin contract behind (TTF Mar 27 on 18 Dec 2026, one trade on 16 Dec) does not pull the whole curve back
+    two days; it is drawn hollow instead (curve_flagged)."""
+    if not len(curve) or 'Common day' not in curve or pd.isna(curve['Common day'].iloc[0]):
+        return False
+    behind = curve['Last trade'].dt.normalize() < curve['Last trade'].max().normalize()
+    return bool(behind.any()) and (behind.mean() >= 0.5 or bool(behind.iloc[0]) or bool(behind.iloc[-1]))
+
+
+def curve_month_ago(closes, contracts, ref, max_gap_days=7):
+    """(day, [close of each of `contracts` that day, NaN if none]) for the last day at or before `ref` minus one month
+    on which the first and the last of `contracts` both have a close, or None when there is no such day within
+    `max_gap_days` of it. The same pair of contracts as today's front-back spread, so a change in the spread is a
+    change in the curve, not a change of contracts (Brent Feb 27 minus Jan 28: 12.79 on 16 Nov, 11.71 on 16 Dec 2026)."""
+    ends = [contracts[0], contracts[-1]]
+    if closes is None or not all(c in closes for c in ends):
+        return None
+    target = pd.Timestamp(ref) - pd.DateOffset(months=1)
+    both = closes[ends].dropna()
+    both = both[both.index <= target]
+    if not len(both) or (target - both.index[-1]).days > max_gap_days:
+        return None
+    day = both.index[-1]
+    return day, [float(closes.at[day, c]) if c in closes and pd.notna(closes.at[day, c]) else np.nan
+                 for c in contracts]
 
 
 def _front_move_since(df):
@@ -2343,6 +2568,9 @@ EXPIRY_RULES = {
     "BZ": "Brent: last London business day of the second month before delivery, one business day earlier in "
           "December",
     "HO": "NY Harbor ULSD: last NYMEX business day of the month before delivery",
+    # CME rule 1159102.E (see ttf_expiry_days), normally the same day as ICE Endex TTF.
+    "TTF": "NYMEX Dutch TTF: second London business day before the delivery month, or the first earlier day that "
+           "is also a NYMEX business day",
 }
 
 # Exchange calendars for the expiry rules (the `holidays` package): London business days are England's bank
