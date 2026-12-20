@@ -63,7 +63,7 @@ def test_empty_answer_is_no_article():
 def test_rate_limit_retried_twice():
     out, calls, sleeps = _run([_Resp(429, "Please limit requests"), _Resp(200, ARTS)])
     assert len(out) == 1 and len(calls) == 2 and news_data.RETRY_WAITS_S[0] in sleeps
-    with pytest.raises(news_data.NewsError, match="429"):
+    with pytest.raises(news_data.NewsError, match="limited the request rate"):
         _run([_Resp(429, "x")] * 3)
 
 
@@ -106,6 +106,7 @@ def test_clean_title(raw, clean):
 def test_text_error_and_http_error():
     with pytest.raises(news_data.NewsError, match="phrase is too short"):
         _run([_Resp(200, "The specified phrase is too short.")])
+    news_data._failed.clear()   # a failure is remembered for 10 minutes (test_failure_remembered)
     with pytest.raises(news_data.NewsError, match="HTTP 503"):
         _run([_Resp(503, "")])
 
@@ -132,7 +133,7 @@ def test_last_good_kept_and_used_after_429():
     out, _, _ = _run([_Resp(200, ARTS)])
     now = out[0]["seen"] + news_data.pd.Timedelta(hours=1)
     news_data._last_good[(q, 7)] = (now - news_data.pd.Timedelta(minutes=30), out)
-    with pytest.raises(news_data.NewsError, match="429"):
+    with pytest.raises(news_data.NewsError, match="limited the request rate"):
         _run([_Resp(429, "x")] * 3)
     fetched_at, arts = news_data.last_good(q, 7, now=now)
     assert arts == out and fetched_at == now - news_data.pd.Timedelta(minutes=30)

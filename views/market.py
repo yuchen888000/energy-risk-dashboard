@@ -3,8 +3,10 @@
 Designed with data and analytics firms in mind.
 """
 import html
+import math
 import os
 import re
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -27,11 +29,12 @@ CARBON_TICKER = ctx.carbon["ticker"]
 NEWS_DAYS = 7          # headlines older than this are not "current"
 PER_SITE_CAP = 3       # at most this many headlines from one site, so no single publisher dominates
 MAX_HEADLINES = 15     # the recent headlines list shows at most this many
-MIN_HEADLINES = 5      # with fewer than this, the page says the list can miss the main story
+DEFAULT_COUNTRY = "Germany"   # the country detail shown first on the Market page
 CHECK_DAYS = 252       # base rates of the statistical checks: the last 252 trading days
 VOL_LO_PCT, VOL_HI_PCT = 5, 95       # volatility and correlation checks: percentiles of the last 3 years
 GARCH_HI, GARCH_LO = 1.30, 0.70      # GARCH forecast vs the 3-year average 30-day volatility
-TAIL_MULT = 2.0                      # tail check: loss beyond 2x the 3-year 99% VaR
+MOVE_LO_PCT, MOVE_HI_PCT = 1, 99     # 1-day and 5-day change checks: the outer 1% on each side of 3 years
+GARCH_MIN_ALPHA = 0.01               # below this the fitted GARCH barely reacts to new returns: its checks are n/a
 ROLLING_FUTURES = ('TTF=F', 'CL=F', 'BZ=F', 'HO=F')
 # The AI comment on the two US contracts added on 16 Dec 2026 must not call them the European benchmarks.
 US_CONTRACT_NAMES = {
@@ -57,8 +60,9 @@ with st.sidebar.expander("Methodology: Market page"):
       English-language sources (the commodity's own phrases: for gas "natural gas", LNG, TTF
       and similar with a European place, for carbon "EU ETS", "carbon price" and similar),
       then the headline filter below; at most 15 headlines and 3 per site, duplicates
-      removed. The page says how many of the headlines returned it kept, and warns when fewer than
-      five are left. The time shown is when
+      removed. The list is shown only when at least three kept headlines are about the market
+      (a price, a traded quantity, trade flows or a market actor); otherwise one dated line says so. The page
+      says how many of the headlines returned it kept. The time shown is when
       GDELT first saw the article. Headlines are listed, not scored: a tone score of the
       wording is not a price direction ("gas prices surge" reads as negative). Google News
       and Bing News feeds are not used: their terms allow them only in a personal feed reader.
@@ -66,9 +70,10 @@ with st.sidebar.expander("Methodology: Market page"):
       unit: "a barrel", "per barrel", "barrels a day"); for TTF an explicit natural-gas term
       (natural gas, LNG, TTF, gas storage, gas supply, Gazprom, Equinor and similar) or "gas"
       with a European place name, and on the TTF list a European place or a European gas name
-      (TTF, NBP, Gazprom, Equinor, Nord Stream, Groningen) in the headline itself. Dropped: US retail fuel stories ("gas prices" at the pump),
-      other oils (palm, olive, cooking oil) and the OPEC Fund, thefts and cartels unless the headline is about
-      crude, exports or an exchange,
+      (TTF, NBP, Gazprom, Equinor, Nord Stream, Groningen, Qatar, Hormuz) in the headline itself; "shale" counts
+      only with an oil word. Dropped: retail fuel stories ("gas prices" at the pump, prices per litre),
+      other oils (palm, olive, cooking oil) and the OPEC Fund, thefts and smuggling unless the headline is about
+      crude, exports, tankers, sanctions, a force majeure or an exchange, cartels other than OPEC,
       share tips ("stocks to watch", "investors should", shares rising or falling, and "stocks"
       with a signal such as "stocks for", "dividend", "to buy" or "top 5 ... stocks" unless a
       storage word such as storage, inventories, injection or full is there too), pages that
@@ -83,8 +88,10 @@ with st.sidebar.expander("Methodology: Market page"):
       the dates), GARCH day-10 daily volatility forecast 30%
       above or below the average 30-day volatility of that window (the GARCH model for this
       check is fitted on the returns of that window), 30-day correlation outside its 5th to
-      95th percentile range over its last 750 values, and daily losses beyond 2x the window's
-      99% VaR (Brent roll days excluded).
+      95th percentile range over its last 750 values, and 1-day and 5-day changes beyond the
+      1st or 99th percentile of the same changes in that window, in either direction (Brent roll
+      days excluded). The 1-day and 5-day changes judged are those of the price header. The two
+      GARCH checks show n/a when the fitted model barely reacts to new returns (alpha below 0.01).
       Nothing after the end date is used. Each check shows on how many of the last 252 trading
       days with a price it fired, and the dates those 252 days run from and to. With fewer than 20 returns in the latest
       30-day window (after a suspension) the volatility checks give no value.
@@ -137,6 +144,118 @@ garch_ref_name = f"{ref_short} average 30-day volatility"
 garch_returns = ref3y['rets']
 garch = common.fit_garch(garch_returns, garch_ref)
 garch_forecast_10d = garch['forecast_10d'] if garch is not None else None
+# The counts of days fired cover the last CHECK_DAYS trading days with a price up to the last one; a check
+# whose value is missing on some of them (no 30-day volatility right after a suspension) counts fewer.
+_count_days = ref3y['days'][-CHECK_DAYS:]
+_count_from = _count_days[0]
+IS_BRENT = commodity['ticker'] == 'BZ=F'
+# Brent: on a roll day Yahoo's continuous BZ=F switches to the next contract, so that day's return
+# includes the price gap between two contracts. Roll days (common.brent_roll_set: the ICE expiry rule,
+# corrected by the roll check of the latest 30-day window, which finds the day Yahoo actually switched) are left
+# out of the 1-day and 5-day change checks, both from the 3-year percentiles and from the last 252 days.
+brent_rolls = pd.DatetimeIndex([])
+if IS_BRENT:
+    brent_rolls = common.brent_roll_set(df_analysis['Price'].dropna().index, core['rolls']).union(
+        common.brent_roll_set(ref3y['rets'].index, core['rolls']))
+
+
+# ─── Large changes ───
+def n_day_changes(rets, n, skip=()):
+    """The n-day change (%) ending on each day: the compounded daily returns of the last n days with a price. A
+    change whose n days include a day in `skip` (Brent roll days) is left out."""
+    r = rets.dropna()
+    out = (np.exp(np.log1p(r).rolling(n).sum()) - 1) * 100
+    if len(skip):
+        out = out[~(pd.Series(r.index.isin(skip), index=r.index).astype(int).rolling(n).sum() > 0)]
+    return out.dropna()
+
+
+def change_check(changes, latest, count_from, lo_pct=1, hi_pct=99):
+    """Where `latest` (a change in %, or None) sits among the window's `changes`: thresholds at the lo_pct and
+    hi_pct percentiles, the shares of changes strictly below and above it, whether it is beyond a threshold, and
+    the changes beyond them from `count_from` on."""
+    lo, hi = np.percentile(changes, [lo_pct, hi_pct])
+    recent = changes[changes.index >= count_from]
+    out = dict(lo=float(lo), hi=float(hi), latest=latest, n_days=len(recent),
+               beyond=recent[(recent < lo) | (recent > hi)], below=None, above=None, fires=None)
+    if latest is not None:
+        out.update(below=float((changes < latest).mean() * 100), above=float((changes > latest).mean() * 100),
+                   fires=bool(latest < lo or latest > hi))
+    return out
+
+
+def rank_words(chk):
+    """'the 4th percentile', 'below the 1st percentile', 'the lowest' or 'the highest' for a change_check result."""
+    b, a = chk['below'], chk['above']
+    if b == 0:
+        return "the lowest"
+    if a == 0:
+        return "the highest"
+    if b < 1:
+        return "below the 1st percentile"
+    if a < 1:
+        return "above the 99th percentile"
+    n = min(99, max(1, round(b)))
+    return f"the {n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} percentile"
+
+
+def unusual_sentence(c1, c5, span):
+    """The one-line answer under the price: is the latest 1-day or 5-day change unusual for the window `span`."""
+    named = [(lbl, c) for lbl, c in (("1-day", c1), ("5-day", c5)) if c is not None and c['latest'] is not None]
+    if not named:
+        return ""
+    fired = [lbl for lbl, c in named if c['fires']]
+    verdict = ("No." if not fired else "Yes, both." if len(fired) == 2 else f"Yes, the {fired[0]} change.")
+    body = ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) is at {rank_words(c)} of {lbl} changes"
+                     for lbl, c in named) + f" over {span}."
+    return (f"**Is this move unusual? {verdict}** {body[0].upper()}{body[1:]} Unusual here means beyond the "
+            f"{MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile.")
+
+
+def garch_is_flat(g, min_alpha=0.01):
+    """True when the fitted GARCH barely reacts to new returns (alpha below min_alpha): its forecast is then close to
+    a constant, so a check on it cannot fire."""
+    return g is not None and g['params']['alpha[1]'] < min_alpha
+
+
+def risk_page_events(com):
+    """The Risk page's dated events for this commodity's group (views/risk.py: macro_events after its group
+    filter), so both pages name a day the same way. {} when the block cannot be read."""
+    try:
+        src = (Path(common.__file__).parent / "views" / "risk.py").read_text(encoding="utf-8")
+        ns = {"commodity": com}
+        exec(src[src.index("macro_events = {"):src.index('st.subheader("Price Trends')], ns)
+        return {pd.Timestamp(d): label for d, label in ns["macro_events"].items()}
+    except Exception:
+        return {}
+
+
+# ─── End of large changes ───
+EVENTS = risk_page_events(commodity)
+# "750 trading days", or "750 trading days with a 30-day volatility" when some days with a price in the window
+# have none (the first days after a suspension).
+_ref_days = f"{ref3y['n']} trading days" + (" with a 30-day volatility" if ref3y['rows'] > ref3y['n'] else "")
+ref3y_span = _ref_days if _ref_named else "3 years"   # the check window, in words
+_ref_span = f"the {ref3y_span} to {pd.Timestamp(ref3y['end']):%d %b %Y}"
+_hm = core.get('header_moves') or {}
+_rets_ref = ref3y['rets'] * 100
+_ch1 = n_day_changes(ref3y['rets'], 1, brent_rolls)
+_ch5 = n_day_changes(ref3y['rets'], 5, brent_rolls)
+_same_day = _hm.get('day') is not None and pd.Timestamp(_hm['day']) == pd.Timestamp(ref3y['end'])
+# The latest changes are the price header's (the front contract's own moves where the series switched contract),
+# so the line reads against the figures right above it. A change that still splices two contracts is not judged.
+_last1 = (_hm['ret_1'] if _same_day and not _hm.get('roll_1') else
+          None if _same_day or ref3y['rets'].index[-1] in brent_rolls else float(_rets_ref.iloc[-1]))
+_last5 = (_hm['ret_5'] if _same_day and not _hm.get('roll_5') else
+          None if _same_day or not len(_ch5) or _ch5.index[-1] != ref3y['rets'].index[-1] else float(_ch5.iloc[-1]))
+chk1 = change_check(_ch1, _last1, _count_from, MOVE_LO_PCT, MOVE_HI_PCT)
+chk5 = change_check(_ch5, _last5, _count_from, MOVE_LO_PCT, MOVE_HI_PCT) if len(_ch5) >= 250 else None
+_unusual = unusual_sentence(chk1, chk5, _ref_span)
+if _unusual:
+    st.markdown(_unusual)
+# "To watch", right under the price: a dated line that does not depend on the news feed (common.WATCH).
+if common.watch_line(commodity['ticker']):
+    common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
 
 # ─── Escaping headline text ───
 # Headlines are scraped text. Two dollar signs in one headline ("erase $1 trillion ... to $110")
@@ -202,7 +321,11 @@ _EUROPE_GEO = _word_pattern([
 # The TTF list itself (not the per-country lists, which already need the country) also needs a European subject in
 # the headline: a European place, or a name that only belongs to the European gas market. GDELT's search matches
 # the European words anywhere in the article, so without this the list fills with LNG stories from Canada or Asia.
-_EUROPE_GAS = _word_pattern(["TTF", "NBP", "Gazprom", "Equinor", "Nord Stream", "Groningen"])
+# Qatar is Europe's second LNG supplier after the US, and its outages moved TTF most in 2026 (Qatar halted LNG on
+# 2 Mar 2026), so Qatar and Hormuz count as European gas names (17 Dec 2026 audit: "Qatar Restarts All Undamaged LNG
+# Production Units" and "Second Qatari LNG Tanker Attacked in a Week" were dropped).
+_EUROPE_GAS = _word_pattern(["TTF", "NBP", "Gazprom", "Equinor", "Nord Stream", "Groningen", "Qatar", "Qatari",
+                             "QatarEnergy", "Hormuz"])
 
 
 def is_european_gas(headline):
@@ -287,8 +410,8 @@ def _storage(headline):
 # Options Income ETF to go ex-dividend"): the subject is a stock market or a fund, not the commodity.
 _EQUITY_MARKET = re.compile(r"\b(?:Wall Street|Nasdaq|S&P 500|Dow Jones|Big Tech|stock markets?|equity markets?"
                             r"|Sensex|Nifty|FTSE|DAX|CAC 40|Hang Seng|Nikkei|bullion"
-                            r"|ETFs?|ex-dividend|dividend yield|options income"
-                            r"|(?:AI|tech|bank|chip) stocks"
+                            r"|(?:AI|tech|bank|chip) stocks)\b", re.I)
+_FUND = re.compile(r"\b(?:ETFs?|ex-dividend|dividend yield|options income"
                             # Crypto, single-share technicals and equity flows ("With oil prices rising, Bitcoin ...",
                             # "UKOG share price crosses above fifty day moving average", "FPIs withdraw Rs 48,056 cr
                             # from equities", "Fed policy, Q2 earnings, crude oil prices among key market triggers").
@@ -305,10 +428,20 @@ _EQUITY_MOVE = re.compile(r"(?<!\bgas )(?<!\bcrude )(?<!\boil )(?<!\bdistillate 
                           r"|close|closes|closed|open|opens|opened|rally|rallies|rallied)\b", re.I)
 
 
+# A headline that opens with the commodity is about the commodity, even when it names the stock market as the reason
+# ("Copper Rebounds as Tech Stocks Rally", Trading Economics, 17 Dec 2026). "Copper stocks rally" (miners' shares)
+# does not open with the commodity as its subject.
+_COMMODITY_LEAD = re.compile(r"^(?:copper|oil|crude|Brent|WTI|natural gas|gas|LNG|TTF|diesel|heating oil|gasoil|ULSD"
+                             r"|carbon|EUAs?)\b(?!\s+(?:stocks|shares|equities|miners|mining))", re.I)
+
+
 def is_stock_tip(headline):
-    if any(p.search(headline) for p in _STOCK_TIP) or _EQUITY_MARKET.search(headline):
+    if any(p.search(headline) for p in _STOCK_TIP) or _FUND.search(headline):
         return True
-    if _EQUITY_MOVE.search(headline) and not _storage(headline):
+    if _COMMODITY_LEAD.search(headline):
+        return bool(_STOCKS_WORD.search(headline) and any(p.search(headline) for p in _PICK_SIGNAL)
+                    and not _storage(headline))
+    if _EQUITY_MARKET.search(headline) or (_EQUITY_MOVE.search(headline) and not _storage(headline)):
         return True
     return bool(_STOCKS_WORD.search(headline) and any(p.search(headline) for p in _PICK_SIGNAL)
                 and not _storage(headline))
@@ -334,10 +467,19 @@ def is_gas_headline(headline):
 _OFF_MARKET = re.compile(r"(?<![A-Za-z])(?:palm oil|olive oil|cooking oil|edible oil|vegetable oil|essential oils?"
                          r"|OPEC Fund)(?![A-Za-z])", re.I)
 _CRIME = re.compile(r"(?<![A-Za-z])(?:theft|thefts|thieves|stolen|stealing|cartel|smuggl\w*)(?![A-Za-z])", re.I)
-# A theft or smuggling story is market news when it is about crude or an exchange (Nigerian crude theft, Iranian fuel
-# smuggling, metal stolen from an LME warehouse), so those are kept.
-_MARKET_WORD = re.compile(r"(?<![A-Za-z])(?:crude|barrels?|bpd|exports?|LME|COMEX|warehouses?|supply|output)(?![A-Za-z])",
-                          re.I)
+# A theft or smuggling story is market news when it is about crude, tankers, sanctions, a force majeure or an
+# exchange (Nigerian crude theft, sanctioned Iranian oil smuggled by tanker, metal stolen from an LME warehouse).
+_MARKET_WORD = re.compile(r"(?<![A-Za-z])(?:crude|barrels?|bpd|exports?|LME|COMEX|warehouses?|supply|output"
+                          r"|tankers?|sanction\w*|force majeure)(?![A-Za-z])", re.I)
+# Media call OPEC "the oil cartel" ("Oil cartel OPEC+ holds policy steady"): that cartel is the market.
+_OPEC_CARTEL = re.compile(r"(?<![A-Za-z])(?:OPEC|oil cartel)", re.I)
+# Retail pump prices abroad ("Govt cuts petrol price by Rs5; diesel by Rs4 per litre", 16 Dec 2026).
+_RETAIL_LITRE = re.compile(r"(?<![A-Za-z])(?:per lit(?:re|er)|petrol prices?)(?![A-Za-z])", re.I)
+# "shale" alone is also a rock ("... Thick Alum Shale", a Swedish uranium drilling release, 16 Dec 2026): it counts as
+# a commodity keyword only next to an oil word.
+_SHALE = re.compile(r"(?<![A-Za-z])shale(?![A-Za-z])", re.I)
+_SHALE_OIL = re.compile(r"(?<![A-Za-z])(?:oil|crude|output|rigs?|production|producers?|drillers?|patch|barrels?|bpd)"
+                        r"(?![A-Za-z])", re.I)
 
 
 def drop_reason(headline, keyword_re, gas=False, keep_us=False):
@@ -351,12 +493,16 @@ def drop_reason(headline, keyword_re, gas=False, keep_us=False):
         return "US retail fuel prices"
     if is_stock_tip(headline):
         return "share tip or stock story"
-    if _OFF_MARKET.search(headline) or (_CRIME.search(headline) and not _MARKET_WORD.search(headline)):
+    if _RETAIL_LITRE.search(headline):
+        return "retail fuel prices"
+    _crime = _CRIME.search(headline)
+    if _OFF_MARKET.search(headline) or (_crime and not _MARKET_WORD.search(headline)
+                                        and not (_crime.group(0).lower() == "cartel" and _OPEC_CARTEL.search(headline))):
         return "not about the market (another oil, the OPEC Fund, a theft or a cartel)"
     if gas:
         if not is_gas_headline(headline):
             return "no explicit natural-gas term"
-    elif not keyword_re.search(headline):
+    elif not keyword_re.search(headline if _SHALE_OIL.search(headline) else _SHALE.sub(" ", headline)):
         return "no commodity keyword"
     if not keep_us and is_us_domestic(headline):
         return "US-domestic, no link to Europe"
@@ -366,6 +512,26 @@ def drop_reason(headline, keyword_re, gas=False, keep_us=False):
 def is_relevant(headline, keyword_re, gas=False, keep_us=False):
     """Keep a headline only if drop_reason finds nothing against it."""
     return drop_reason(headline, keyword_re, gas, keep_us) == ""
+
+
+# A headline about the market names a price, a traded quantity, trade flows or a market actor. The list is shown only
+# when at least NEWS_MIN_MARKET kept headlines are (17 Dec 2026 audit: of diesel's 5 kept headlines one was about the
+# market; copper kept a technical-analysis column and a mine press release).
+NEWS_MIN_MARKET = 3
+_MARKET_TERMS = _word_pattern([
+    "price", "futures", "market", "benchmark", "crude", "barrel", "bpd", "OPEC", "inventory", "inventories",
+    "stockpile", "storage", "stock", "export", "import", "supply", "supplies", "demand", "output", "production",
+    "refinery", "refineries", "refining", "tanker", "cargo", "cargoe", "sanction", "tariff", "glut", "surplus",
+    "shortage", "deficit", "rally", "slump", "auction", "allowance", "force majeure"])
+
+
+def about_market(headline):
+    return bool(_MARKET_TERMS.search(headline))
+
+
+def usable_list(rows):
+    """True when at least NEWS_MIN_MARKET of the kept headlines are about the market."""
+    return sum(about_market(a["title"]) for a in rows) >= NEWS_MIN_MARKET
 
 
 # With an end date in the past, every headline on the page is still today's: said once, under each news heading.
@@ -401,14 +567,14 @@ GDELT_NOTE = ("Source: the GDELT Project (https://www.gdeltproject.org/), Englis
 
 @st.cache_data(ttl=7200, show_spinner="Fetching headlines from GDELT...")
 def gdelt_articles(query, days):
-    """news_data.fetch, cached for 2 hours. A NewsError is not cached, so the next run asks again."""
+    """news_data.fetch, cached for 2 hours. A NewsError is not cached here; news_data remembers it for 10 minutes."""
     return news_data.fetch(query, days)
 
 
 def gdelt_try(query, days):
     """(articles, "", "") on a fresh answer. When GDELT gives nothing back this time: the last answer it gave for
-    the same search in this server process, if under 24 hours old, as (articles, "", a note saying so), else
-    ([], the reason in words, "")."""
+    the same search (kept in memory and on disk by news_data), if under 24 hours old, as (articles, "", a note saying
+    so), else ([], the reason in words, "")."""
     try:
         return gdelt_articles(query, days), "", ""
     except news_data.NewsError as e:
@@ -416,8 +582,7 @@ def gdelt_try(query, days):
         if prev is None:
             return [], str(e), ""
         fetched_at, arts = prev
-        return arts, "", (f"{e} just now, so these are the headlines it returned at "
-                          f"{fetched_at:%d %b %H:%M} UTC. The page asks again on the next run.")
+        return arts, "", f"{e} just now; these are the headlines it returned at {fetched_at:%d %b %H:%M} UTC."
 
 
 def headline_list_md(rows):
@@ -433,6 +598,7 @@ def headline_list_md(rows):
 # ─── Section 1: European country exposure ───
 country_mode = dependency_key(selected_commodity)
 cr_df = pd.DataFrame()   # stays empty for copper (no country section), so the export skips it
+country_news_box = None  # the country headlines' place on the page, filled at the end
 if country_mode is None:
     st.caption("No country exposure for copper: Eurostat's energy balances do not cover metals.")
 else:
@@ -444,8 +610,7 @@ else:
     st.subheader("European Country Exposure")
     st.write(f"**{M['question']}**")
     if commodity['ticker'] == "HO=F":
-        st.caption("Diesel is ranked as oil: Eurostat's measure counts crude oil and all oil products together, so "
-                   "this table is the same as for Brent and WTI.")
+        st.caption("This table is dependency on crude oil and all oil products together, not on diesel alone.")
     if country_failed:
         st.warning("Eurostat could not be reached for: " + ", ".join(country_failed)
                    + ". Countries without those inputs are not ranked.")
@@ -583,18 +748,13 @@ else:
                                    + " not in it (Switzerland has its own ETS, linked to the EU ETS since 2020).")
 
             with cr_col2:
-                # Alphabetical options and a default taken from the latest year, so moving the year
-                # slider does not reset the chosen country.
+                # Alphabetical options; the default is Germany, the EU's largest gas and oil importer and its largest
+                # emitter, on every page (the top of the oil table is Malta, a bunkering hub, and of the carbon
+                # table Turkey, outside the EU ETS). It does not change with the year slider.
                 _options = sorted(cr_df['Country'])
-                _latest = country_df[(country_df['Year'] == country_years[-1]) & (country_df['Country'] != EU27)]
-                _ranked_latest = _latest.sort_values(mcol, ascending=False)['Country']
-                # On the carbon page the default is the highest-ranked country inside the EU ETS (Turkey ranks first
-                # but EUAs do not cover it).
-                if ctx.is_carbon:
-                    _ranked_latest = _ranked_latest[~_ranked_latest.isin(["Turkey", "Switzerland", "United Kingdom"])]
-                _default = _ranked_latest.iloc[0]
                 selected_country = st.selectbox("Select Country for Detail", _options,
-                                                index=_options.index(_default) if _default in _options else 0)
+                                                index=_options.index(DEFAULT_COUNTRY)
+                                                if DEFAULT_COUNTRY in _options else 0)
                 row = ranked[ranked['Country'] == selected_country].iloc[0]
                 rank = int(cr_df.index[cr_df['Country'] == selected_country][0])
                 st.markdown(f"### {selected_country} ({selected_year})")
@@ -703,91 +863,23 @@ else:
                 common.fold_caption(f"Eurostat publishes no {' or '.join(_missing)} for {selected_country} in "
                            f"{country_years[0]} to {country_years[-1]}, so no trend is drawn for it.")
 
-            # Per-country headlines: the same source and filters as the recent headlines section below.
+            # Per-country headlines: filled at the end of the page (render_country_news), so the statistical checks
+            # below do not wait for GDELT.
             st.write(f"**{selected_country}: recent energy headlines**")
-            news_date_note()
-            _c_arts, _c_err, _c_old = gdelt_try(news_data.build_query(selected_country, "energy",
-                                                                       commodity['news_term']), NEWS_DAYS)
-            _energy_re = _word_pattern(commodity['keywords'] + ['energy', 'oil', 'gas', 'carbon', 'power',
-                                                                'fuel', 'electricity', 'pipeline', 'LNG',
-                                                                'emission', 'climate',
-                                                                'tanker', 'refinery', 'fossil', 'renewable',
-                                                                'heating', 'Hormuz', 'ETS'])
-            # "price", "supply" and "sanction" alone let in budget and fiscal stories ("Bulgaria Risks EU Sanctions
-            # After Failing to Rein In Spending", 24 Nov 2026): a country headline needs an energy word.
-            country_rows, _seen_c = [], set()
-            for _a in _c_arts:
-                _h, _k = _a['title'], dedup_key(_a['title'])
-                if not _k or _k in _seen_c:
-                    continue
-                if (_energy_re.search(_h) and mentions_country(_h, selected_country)
-                        and not is_non_news(_h) and not is_us_retail_fuel(_h) and not is_stock_tip(_h)
-                        and not is_sports(_h)):
-                    country_rows.append(_a)
-                    _seen_c.add(_k)
-                if len(country_rows) >= 5:
-                    break
-            if country_rows:
-                st.markdown(headline_list_md(country_rows))
-                if _c_old:
-                    common.fold_caption(_c_old, fold=False)
-                common.fold_caption(GDELT_NOTE)
-            elif _c_err:
-                st.info(f"No headlines this time: {_c_err}. The page asks again on the next run.")
-            else:
-                st.info(f"No energy headline from the last {NEWS_DAYS} days mentions {selected_country} by name or adjective.")
+            country_news_box = st.container()
+            country_news_wait = country_news_box.empty()
+            country_news_wait.caption("Loading headlines...")
 
 
 # ─── Section 2: Recent headlines ───
 st.subheader("Recent Headlines")
 st.write(f"{selected_commodity}-related headlines from the last {NEWS_DAYS} days, newest first. They are listed "
          "for context and not scored: the tone of a headline's wording says little about the price.")
-news_date_note()
-
-_filter_note = (f"US stories are kept for {selected_commodity}, a US contract, and the filter does not require a "
-                "European subject" if KEEP_US else
-                "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
-                "Equinor" if IS_GAS else
-                "the filter drops US domestic stories; it does not require a European subject")
-_arts, _news_err, _news_old = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
-# Newest first from GDELT; the caps keep one site from filling the list.
-news_rows, _seen, _per_site = [], set(), {}
-for _a in _arts:
-    _k = dedup_key(_a['title'])
-    if not _k or _k in _seen or _per_site.get(_a['domain'], 0) >= PER_SITE_CAP:
-        continue
-    # Same test as the country headlines: a commodity keyword in it, no US-domestic story (except WTI).
-    if not is_relevant(_a['title'], commodity_kw_re, gas=IS_GAS, keep_us=KEEP_US):
-        continue
-    if IS_GAS and not is_european_gas(_a['title']):
-        continue
-    _seen.add(_k)
-    _per_site[_a['domain']] = _per_site.get(_a['domain'], 0) + 1
-    news_rows.append(_a)
-    if len(news_rows) >= MAX_HEADLINES:
-        break
-
-if 0 < len(news_rows) < MIN_HEADLINES and not _past_end:
-    st.markdown(f"⚠️ **Only {len(news_rows)} headline{'s' if len(news_rows) != 1 else ''} this time**, so this list "
-                "can miss the main story of the week. Check another news source before reading anything into it.")
-if news_rows:
-    st.markdown(headline_list_md(news_rows))
-    # Saved headlines carry their time on a line of its own, so the shortened note cannot hide it.
-    if _news_old:
-        common.fold_caption(_news_old, fold=False)
-    common.fold_caption(f"{len(news_rows)} of the {len(_arts)} headlines GDELT returned for this search, at most "
-               f"{MAX_HEADLINES} and at most {PER_SITE_CAP} per site, duplicates removed ({_filter_note}). "
-               + GDELT_NOTE)
-elif _news_err:
-    st.info(f"No headlines this time: {_news_err}. The page asks again on the next run. Check another news source "
-            "for this week's main story.")
-else:
-    st.info(f"GDELT returned {len(_arts)} headlines for this search, none of which passed the filter "
-            f"({_filter_note}). Check another news source for this week's main story.")
-
-# The dated line on what to watch, the same as on the Risk page: it does not depend on GDELT.
-if common.watch_line(commodity['ticker']):
-    common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
+# Filled at the end of the page (render_recent_news): GDELT can take 10 seconds or more to answer, and the checks
+# below must not wait for it (17 Dec 2026: the Market page took 126 seconds to finish, mostly waiting for GDELT).
+news_box = st.container()
+news_wait = news_box.empty()
+news_wait.caption("Loading headlines...")
 
 
 # ─── Section 3: Statistical checks ───
@@ -796,14 +888,6 @@ _asof = df_analysis.index[-1]
 # the end date, from compute_core's download (no second download, nothing after the end date).
 ref = ref3y
 _ref_end = pd.Timestamp(ref['end'])
-# "750 trading days", or "750 trading days with a 30-day volatility" when some days with a price in the window
-# have none (the first days after a suspension).
-_ref_days = f"{ref['n']} trading days" + (" with a 30-day volatility" if ref['rows'] > ref['n'] else "")
-ref3y_span = _ref_days if _ref_named else "3 years"   # the check window, in words
-# The counts of days fired cover the last CHECK_DAYS trading days with a price up to the last one; a check
-# whose value is missing on some of them (no 30-day volatility right after a suspension) counts fewer.
-_count_days = ref['days'][-CHECK_DAYS:]
-_count_from = _count_days[0]
 _count_span = f"the {len(_count_days)} trading days from {_count_from:%d %b %Y} to {_ref_end:%d %b %Y}"
 # The end date falls inside a stale run (CARB.L to 30 Jun 2021): the checks stop at the last price before it.
 _stale_after = [(a, b) for a, b in common.stale_periods(commodity['ticker'], start_date, end_date)
@@ -811,9 +895,8 @@ _stale_after = [(a, b) for a, b in common.stale_periods(commodity['ticker'], sta
 _stale_stop = (f" {commodity['ticker']} prices from {_stale_after[0][0]:%d %b %Y} are excluded as stale, so the checks "
                f"stop at {_asof:%d %b %Y}." if _stale_after else "")
 st.subheader("Statistical Checks")
-st.write(f"Is anything statistically unusual on {_asof:%d %b %Y}, the last trading day with a price in the selected "
-         f"range, compared with this commodity's own {ref3y_span} up to that day? Each check shows on how many of "
-         f"{_count_span} it fired, so you can judge how rare a flag is.{_stale_stop}")
+st.write(f"Each check compares {_asof:%d %b %Y}, the last trading day with a price in the selected range, with this "
+         f"commodity's own {ref3y_span} up to that day, and counts the days it fired in {_count_span}.{_stale_stop}")
 
 # The same volatility statement as the Risk page (common.vol_summary): references that do not roll with the
 # market, next to the 3-year checks below.
@@ -926,83 +1009,33 @@ has_corr = corr_now is not None and has_corr_ref
 if has_corr_ref:
     corr_lo, corr_med, corr_hi = np.percentile(ref['corr'], [VOL_LO_PCT, 50, VOL_HI_PCT])
     corr_last = ref['corr'][ref['corr'].index >= _count_from]
-IS_BRENT = commodity['ticker'] == 'BZ=F'
-# Brent: on a roll day Yahoo's continuous BZ=F switches to the next contract, so that day's return
-# includes the price gap between two contracts. Roll days (common.brent_roll_set: the ICE expiry rule,
-# corrected by the roll check of the latest 30-day window, which finds the day Yahoo actually switched) are left
-# out of the tail check, both from the 3-year VaR99 and from the last 252 days.
-ref_rets_tail = ref['rets']
-brent_rolls = pd.DatetimeIndex([])
 if IS_BRENT:
-    brent_rolls = common.brent_roll_set(df_analysis['Price'].dropna().index, core['rolls']).union(
-        common.brent_roll_set(ref['rets'].index, core['rolls']))
-    ref_rets_tail = ref['rets'][~ref['rets'].index.isin(brent_rolls)]
-var99_3y = float(np.percentile(ref_rets_tail, 1) * 100)
-tail_thr = TAIL_MULT * abs(var99_3y)
-# The daily-loss count covers the same last 252 trading days of the reference window as the other checks.
-recent_all = ref['rets'][ref['rets'].index >= _count_from] * 100
-_is_roll = recent_all.index.isin(brent_rolls)
-recent_rets = recent_all[~_is_roll]
-tail_days = recent_rets[recent_rets < -tail_thr]
-roll_excluded = recent_all[_is_roll & (recent_all < -tail_thr)]   # roll days that would have fired
-n_roll_recent = int(_is_roll.sum())
-# TTF: no contract calendar from Yahoo, so a flagged day on or just after a front-month expiry is
-# only marked, not removed.
-ttf_flagged = []
-if commodity['ticker'] == 'TTF=F' and len(tail_days):
-    _exp = common.ttf_expiry_days(ref['rets'].index)
-    ttf_flagged = [d for d in tail_days.index if d in _exp]
-
-if IS_BRENT:
-    roll_note = (" Brent roll days are excluded from the daily-loss check and its "
-                 f"{ref_short} VaR99: the first trading day after each ICE Brent contract's last trading day "
-                 "(normally the first trading day of the month), or, within the last 30 days, the day the roll "
-                 "check found the continuous series switching contract when Yahoo switched on another day. Further back "
-                 "only the rule days are used, so an earlier switch on another day is treated as an ordinary day.")
-elif commodity['ticker'] == 'TTF=F':
-    roll_note = (" TTF expiry days are not removed: a flagged day on or just after a front-month expiry "
-                 "is marked, because part of its move may be the gap between two contracts.")
+    roll_note = (" Brent roll days are left out of the 1-day and 5-day change checks: the first trading day after "
+                 "each ICE Brent contract's last trading day (normally the first trading day of the month), or, within "
+                 "the last 30 days, the day the roll check found the continuous series switching contract.")
 elif commodity['ticker'] in ROLLING_FUTURES:
-    roll_note = (" On a continuous front-month future a contract roll day can produce {move} without a "
-                 "real price change; roll days are not removed for this future.")
+    roll_note = (" Roll days are not removed for this future: a large change on or just after a front-month expiry "
+                 "can be partly the gap between two contracts, and the page says so where it names such a day.")
 else:
     roll_note = ""
-# In the loss box "such a move" is the loss just described; the caption has no such loss before it.
-roll_note_box, roll_note = roll_note.format(move="such a move"), roll_note.format(move="a large daily move")
-# WTI and diesel: the box names the flagged days, so check them against the expiry rule instead of leaving a general
-# doubt.
-if commodity['ticker'] in ('CL=F', 'HO=F') and len(tail_days):
-    _root = common.CURVE_ROOTS[commodity['ticker']][0]
-    _near = common.rule_roll_days(_root, tail_days.index)
-    _far = [d for d in tail_days.index if pd.Timestamp(d).normalize() not in _near]
-    _bits = []
-    if _far:
-        _bits.append(", ".join(f"{d:%d %b %Y}" for d in _far)
-                     + (" is" if len(_far) == 1 else " are") + f" not a {'WTI' if _root == 'CL' else 'NY Harbor ULSD'} "
-                     "expiry day or the day after one by the "
-                     "exchange rule, the days the continuous series normally switches contract.")
-    for d, (m, exp) in sorted(_near.items()):
-        _bits.append(f"{d:%d %b %Y} is on or just after the last trading day of the {m:%b %y} contract "
-                     f"({exp:%d %b %Y}, exchange rule), so part of its move may be the gap between two contracts.")
-    roll_note_box = " " + " ".join(_bits)
+_ROLL_ROOT = common.CURVE_ROOTS.get(commodity['ticker'], ("",))[0]
 
-# One plain statement about roll days for the table caption and the AI prompt.
-if IS_BRENT and len(roll_excluded):
-    tail_roll_fact = ("Excluded from the daily-loss check as Brent roll days: "
-                      + ", ".join(f"{d:%d %b %Y} ({v:.2f}%)" for d, v in roll_excluded.items())
-                      + f". With them the check would have fired on {len(roll_excluded)} more "
-                      + ("day." if len(roll_excluded) == 1 else "days."))
-elif IS_BRENT:
-    tail_roll_fact = (f"{n_roll_recent} Brent roll days in the {len(recent_all)} trading days to "
-                      f"{_ref_end:%d %b %Y} are excluded from the daily-loss check; none of them was beyond the "
-                      "threshold.")
-elif ttf_flagged:
-    tail_roll_fact = (", ".join(f"{d:%d %b %Y}" for d in ttf_flagged)
-                      + (" is" if len(ttf_flagged) == 1 else " are") + " on or just after a TTF "
-                      "front-month expiry, so part of that day's move may be the gap between two contracts "
-                      "(not verified: which contract Yahoo's series followed that day is not known).")
-else:
-    tail_roll_fact = ""
+
+def day_words(day, n=1):
+    """': <event>' for the Risk page's event on `day` (or, for a 5-day change, within its 5 days), or a note that
+    the day is on or just after a front-month expiry (WTI, TTF, diesel), or ''."""
+    day = pd.Timestamp(day).normalize()
+    span = ref3y['rets'].index[ref3y['rets'].index <= day][-n:].normalize()
+    ev = [(d, EVENTS[d]) for d in span if d in EVENTS]
+    if ev:
+        return f": {ev[-1][1]}" if n == 1 else f", including {ev[-1][0]:%d %b}: {ev[-1][1]}"
+    near = common.rule_roll_days(_ROLL_ROOT, span) if _ROLL_ROOT in ("CL", "TTF", "HO") else {}
+    if near:
+        m, exp = near[max(near)]
+        return (f", on or just after the {m:%b %y} contract's last trading day ({exp:%d %b}), so part of it may be "
+                "the gap between two contracts")
+    return ""
+
 
 # Closing times: TTF and the carbon ETC close in European hours, the US futures (Brent, WTI, diesel, copper) in the
 # New York afternoon or around midday.
@@ -1052,8 +1085,17 @@ elif latest_vol < vol_lo:
                                  'describes recent price moves only; it does not mean low risk. Fired on '
                                  f'{n_lo} {_of}.')})
 
-# 2. GARCH 10-day forecast vs the 3-year average 30-day volatility.
-if garch is not None and garch_ref:
+# 2. GARCH 10-day forecast vs the 3-year average 30-day volatility. With alpha near 0 (copper's 3-year fit: 0.000) the
+# fitted model hardly reacts to new returns: its forecast is close to a constant, so the two rows cannot fire and
+# show n/a with the reason.
+garch_flat = garch_is_flat(garch, GARCH_MIN_ALPHA)
+if garch is not None and garch_ref and garch_flat:
+    _flat = f"n/a (alpha {garch['params']['alpha[1]']:.3f}: the fit does not react to new returns)"
+    checks.append(("GARCH forecast high", f"Day-10 daily vol forecast above {common.fmt_vol(GARCH_HI * garch_ref)} "
+                   f"({GARCH_HI:.1f}x {ref_short} mean)", _flat, None, "n/a"))
+    checks.append(("GARCH forecast low", f"Day-10 daily vol forecast below {common.fmt_vol(GARCH_LO * garch_ref)} "
+                   f"({GARCH_LO:.1f}x {ref_short} mean)", _flat, None, "n/a"))
+elif garch is not None and garch_ref:
     g_path = garch_10d_path(garch)
     g_path = g_path[g_path.index >= _count_from]
     g_ratio = garch_forecast_10d / garch_ref
@@ -1061,16 +1103,9 @@ if garch is not None and garch_ref:
     n_glo = int((g_path < GARCH_LO * garch_ref).sum())
     _g_of = f"of the {len(g_path)} trading days to {g_path.index[-1]:%d %b %Y}"
 
-    def _vol_pair(latest, thr):
-        """Latest and threshold as the table shows them; one more decimal on both when they would print the same,
-        so a reader can see why the check does or does not fire."""
-        a, b = common.fmt_vol(latest), common.fmt_vol(thr)
-        if a != b:
-            return a, b
-        return (f"{latest * common.ANNUAL:.1f}% ann. ({latest:.3f}% daily)",
-                f"{thr * common.ANNUAL:.1f}% ann. ({thr:.3f}% daily)")
-    _g_hi_now, _g_hi_thr = _vol_pair(garch_forecast_10d, GARCH_HI * garch_ref)
-    _g_lo_now, _g_lo_thr = _vol_pair(garch_forecast_10d, GARCH_LO * garch_ref)
+    # One decimal on the annualised figures when they would print the same (71% against 71%, TTF on 16 Dec 2026).
+    _g_hi_now, _g_hi_thr = _ann_pair(garch_forecast_10d, GARCH_HI * garch_ref)
+    _g_lo_now, _g_lo_thr = _ann_pair(garch_forecast_10d, GARCH_LO * garch_ref)
     checks.append(("GARCH forecast high", f"Day-10 daily vol forecast above {_g_hi_thr} "
                    f"({GARCH_HI:.1f}x {ref_short} mean)", _g_hi_now, g_ratio > GARCH_HI, f"{n_ghi} of {len(g_path)}"))
     checks.append(("GARCH forecast low", f"Day-10 daily vol forecast below {_g_lo_thr} "
@@ -1111,69 +1146,39 @@ if has_corr:
                                      f'of the {len(corr_last)} trading days to {corr_last.index[-1]:%d %b %Y}.'
                                      + corr_close_note)})
 
-# 4. Large daily losses in the last 252 trading days of the reference window.
-_tail_rule = (f"loss beyond {tail_thr:.2f}% ({TAIL_MULT:.0f}x {ref_short} VaR99) on the latest day; breaches counted "
-              f"over the {len(recent_all)} trading days to {_ref_end:%d %b %Y}"
-              + (", Brent roll days excluded" if IS_BRENT else ""))
-# "Fires now" means the latest trading day, as for the other checks; the last breach in the window is
-# shown with its date, so a loss months ago is not read as today's signal.
-_last_ret = float(recent_all.iloc[-1])
-_last_is_roll = bool(_is_roll[-1]) if IS_BRENT else False
-_tail_now = (_last_ret < -tail_thr) and not _last_is_roll
-# The roll check's return of the contract the series switched to, when the latest day is an identified roll.
-_last_new_ret = next((nr for t, _, _, nr in (core['rolls'] or {}).get('rolls', [])
-                      if pd.Timestamp(t) == recent_all.index[-1]), None) if IS_BRENT else None
-# The roll was read from a row that may not be a close yet (common.futures_row_state): say it can still change.
-_roll_live = (IS_BRENT and _last_is_roll
-              and common.futures_row_state(recent_all.index[-1]) != 'close')
-_roll_live_txt = ", read from the latest price, which can still change" if _roll_live else ""
-# How much of the latest move is the gap between the contracts: the series' return minus the new contract's own.
-_roll_gap = (_last_ret / 100 - _last_new_ret) if (_last_is_roll and _last_new_ret is not None) else None
-# A roll day the check does not skip (TTF, WTI, and Brent when Yahoo switches before the ICE rule) is checked like any other day, but its return is the series' and not one contract's:
-# say so, so it is not read against the price header's 1-day change (TTF on 24 Nov 2026: +0.75% here, +1.66% there).
-_other_roll = (None if _last_is_roll else
-               next(((m, nr) for t, m, _, nr in (core['rolls'] or {}).get('rolls', [])
-                     if pd.Timestamp(t) == recent_all.index[-1]), None))
-_tail_latest = (f"latest {_last_ret:+.2f}%"
-                + (f" (a roll day, not checked; the contract it switched to {_last_new_ret * 100:+.2f}%{_roll_live_txt})"
-                   if _last_is_roll and _last_new_ret is not None else
-                   f" (a roll day, not checked{_roll_live_txt})" if _last_is_roll else
-                   f" (a roll day: the series switched to the {common._contract_month(_other_roll[0], common.CURVE_ROOTS[commodity['ticker']][0])}"
-                   f" contract, which itself moved {_other_roll[1] * 100:+.2f}%)" if _other_roll else "")
-                + (f"; last breach {tail_days.index[-1]:%d %b %Y} ({tail_days.iloc[-1]:.2f}%)" if len(tail_days)
-                   else f"; worst of the last {len(recent_rets)} days {recent_rets.min():.2f}%")
-                + (" (excl. roll days)" if IS_BRENT else ""))
-checks.append(("Large daily loss", _tail_rule, _tail_latest, _tail_now, f"{len(tail_days)} of {len(recent_rets)}"))
-if _last_is_roll:
-    tail_roll_fact = (tail_roll_fact + " " if tail_roll_fact else "") + (
-        f"The latest day, {recent_all.index[-1]:%d %b %Y}, is a Brent roll day and is not checked"
-        + (" (read from the latest price, which can still change)" if _roll_live else "") + ".")
-if len(tail_days):
-    _tail_detail = (f'{len(tail_days)} daily {"loss" if len(tail_days) == 1 else "losses"} in the {len(recent_all)} trading days to {_ref_end:%d %b %Y} '
-                    + ("(Brent roll days excluded) " if IS_BRENT else "")
-                    + f'beyond {tail_thr:.2f}% ({TAIL_MULT:.0f}x the {ref_short} 99% VaR of {var99_3y:.2f}%); '
-                    f'the largest was {tail_days.min():.2f}% on {tail_days.idxmin():%d %b %Y}.')
-    if tail_roll_fact:
-        _tail_detail += " " + tail_roll_fact
-    elif roll_note_box and not IS_BRENT:
-        _tail_detail += roll_note_box
-    anomalies.append({'level': '🔵 WATCH' if _tail_now else 'ℹ️ NOTE',
-                      'type': (f'Daily Loss Beyond {TAIL_MULT:.0f}x {ref_short.title()} VaR99'
-                               + ('' if _tail_now else f' (last on {tail_days.index[-1]:%d %b %Y}, not on the latest day)')),
-                      'detail': _tail_detail,
-                      'past': (None if _tail_now else
-                               f'daily loss beyond {tail_thr:.2f}% ({TAIL_MULT:.0f}x {ref_short} VaR99): {len(tail_days)} in the '
-                               f'{len(recent_all)} trading days to {_ref_end:%d %b %Y}, the latest {tail_days.iloc[-1]:.2f}% on '
-                               f'{tail_days.index[-1]:%d %b %Y}')})
+# 4 and 5. Large 1-day and 5-day changes, in both directions, against the same changes over the reference window.
+past_changes = []
+for _lbl, _n, _c in (("1-day", 1, chk1), ("5-day", 5, chk5)):
+    if _c is None:
+        continue
+    _on = (lambda d, n=_n: f"on {d:%d %b %Y}" if n == 1 else f"in the 5 days to {d:%d %b %Y}")
+    checks.append((f"Large {_lbl} change", f"{_lbl} change below {_c['lo']:.2f}% or above {_c['hi']:+.2f}% "
+                   f"({MOVE_LO_PCT}st or {MOVE_HI_PCT}th pct)",
+                   "n/a (a contract roll)" if _c['latest'] is None else f"{_c['latest']:+.2f}% ({rank_words(_c)})",
+                   _c['fires'], f"{len(_c['beyond'])} of {_c['n_days']}"))
+    if _c['fires']:
+        anomalies.append({'level': '🟡 WARNING', 'type': f'Large {_lbl} Change',
+                          'detail': (f"The {_lbl} change of {_c['latest']:+.2f}% {_on(_asof)}{day_words(_asof, _n)} is "
+                                     f"beyond the {MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile of {_lbl} changes over "
+                                     f"{_ref_span} ({_c['lo']:.2f}% and {_c['hi']:+.2f}%). Fired on "
+                                     f"{len(_c['beyond'])} of the {_c['n_days']} trading days to {_ref_end:%d %b %Y}.")})
+    elif len(_c['beyond']):
+        _big, _last = _c['beyond'].abs().idxmax(), _c['beyond'].index[-1]
+        past_changes.append(f"{_lbl.capitalize()}: {len(_c['beyond'])} of the {_c['n_days']} trading days to "
+                            f"{_ref_end:%d %b %Y}. Largest {_c['beyond'][_big]:+.2f}% {_on(_big)}{day_words(_big, _n)}."
+                            + ("" if _last == _big else
+                               f" Last {_c['beyond'][_last]:+.2f}% {_on(_last)}{day_words(_last, _n)}."))
+if past_changes:
+    anomalies.append({'level': 'ℹ️ NOTE', 'type': 'Large Changes Earlier, Not on the Latest Day',
+                      'detail': " ".join(past_changes), 'past': " ".join(past_changes)})
+change_roll_fact = (" ".join(roll_note.split()) if IS_BRENT else "")
 
 check_tbl = pd.DataFrame(checks, columns=['Check', 'Fires when', 'Latest', 'Fires now',
                                           f'Days fired (last {CHECK_DAYS} trading days'
-                                          + (', fewer where roll days are excluded' if IS_BRENT and n_roll_recent else '')
+                                          + (', fewer where roll days are excluded' if IS_BRENT and len(brent_rolls) else '')
                                           + ')'])
 check_tbl['Fires now'] = check_tbl['Fires now'].map(lambda v: 'n/a' if v is None else 'Yes' if v else 'No')
 st.dataframe(check_tbl, hide_index=True, width="stretch")
-if IS_BRENT and tail_roll_fact:
-    common.fold_caption(tail_roll_fact)
 
 if anomalies:
     for a in anomalies:
@@ -1207,11 +1212,11 @@ else:
 _check_notes = (
     f"Thresholds and the counts of days fired come from the reference window and use no "
     f"data after {_ref_end:%d %b %Y}, so the counts are in-sample: about 5% of the window lies beyond each "
-    f"percentile by construction, and the count shows how much of that fell in {_count_span}.{corr_source} Latest values are "
+    f"percentile by construction (1% for the change checks), and the count shows how much of that fell in {_count_span}.{corr_source} Latest values are "
     f"at the last trading day with a price in the selected range ({_asof:%d %b %Y})."
     + (" " + corr_gap_note if corr_gap_note and has_corr_ref else "")
     + common.last_value_note(commodity['ticker'], end_date, _asof) + " " + garch_fit_note
-    + " The Risk page fits its GARCH on the whole selected range, so its forecast can differ. The GARCH counts "
+    + " The GARCH counts "
     "use the parameters fitted on the whole window for every past day. Volatility is the standard deviation "
     "of daily returns, shown annualised (x √252) with the daily figure in brackets. These checks ask whether the "
     f"latest day is unusual for the {ref3y_span} before it" + _vs_against + ". " + _vs['detail']
@@ -1222,9 +1227,14 @@ _lv = common.last_value_note(commodity['ticker'], end_date, _asof)
 _kind = ("the last value is a live price, not a settlement" if "latest price" in _lv else
          "the last value may not yet be the settlement" if "may not yet be the settlement" in _lv else
          "the last value may be an intraday London price" if "London session" in _lv else "")
+# The Risk page's GARCH (common.fit_garch on the whole selected range, as views/risk.py calls it), as a reference:
+# the two day-10 forecasts differ because the fits cover different windows (TTF on 16 Dec 2026: 84% against 71%).
+_risk_garch = common.fit_garch(returns_clean, avg_vol) if garch is not None else None
+_risk_g = (f" The Risk page's day-10 GARCH forecast is {common.fmt_vol(_risk_garch['forecast_10d'])}: it is fitted "
+           f"from {returns_clean.index[0]:%d %b %Y}, this check on the {ref3y_span} only."
+           if _risk_garch is not None else "")
 common.fold_caption(f"Reference window: {ref_source}. Latest values: {_asof:%d %b %Y}" + (f" ({_kind})" if _kind else "") + "."
-           + " The GARCH check is fitted on this window; the Risk page fits its GARCH on the whole selected range, so "
-           "its day-10 forecast differs.", fold=False)
+           + _risk_g, fold=False)
 if corr_gap_note and has_corr_ref:
     common.fold_caption(corr_gap_note)
 with st.expander("How the checks are built"):
@@ -1536,7 +1546,7 @@ MARKET DATA AS OF {date_str}
 - {garch_line}
 - Checks firing on the latest day: {anomaly_line}
 - Past breaches in the last 252 trading days up to the data date (with dates): {past_line}
-- Daily-loss check and contract rolls: {tail_line}
+- Change checks and contract rolls: {tail_line}
 
 LEVELS AND WHERE EACH CURRENT VALUE IS (already computed; do not recompute or contradict)
 {levels_str}
@@ -1559,7 +1569,7 @@ HARD RULES
 - If a field reads N/A or None, pass over it in silence. Do not comment on its absence.
 - Never attribute a claim, forecast or warning to a named bank, agency, institution or analyst.
 - Do not assert a causal chain the data above cannot support. If a link is speculative, mark it as speculative.
-- Your only raw input is a series of daily prices: closes, except that the last value may not be a close when the "Last value" line says so; then never call the latest day's move a close or a settlement. You have no term structure, no futures curve, no inventories, no storage, no positioning, no flows and no fundamentals. Never write about contango, backwardation, spreads, curve shape, stockpiles, supply, demand or hedging costs, and do not discuss roll risk in general. One exception: if the "Daily-loss check and contract rolls" field states that a day was a contract roll day and was excluded, or may be partly a roll, you may state that fact as given; never use an excluded roll day as evidence of tail risk.
+- Your only raw input is a series of daily prices: closes, except that the last value may not be a close when the "Last value" line says so; then never call the latest day's move a close or a settlement. You have no term structure, no futures curve, no inventories, no storage, no positioning, no flows and no fundamentals. Never write about contango, backwardation, spreads, curve shape, stockpiles, supply, demand or hedging costs, and do not discuss roll risk in general. One exception: if the "Change checks and contract rolls" field or the LEVELS list states that a day was a contract roll day and was excluded or not judged, or may be partly a roll, you may state that fact as given; never use an excluded roll day as evidence of tail risk.
 - Do not introduce seasonal, geopolitical or fundamental drivers that are not present in the inputs above.
 - Avoid: "low-risk equilibrium", "market participants should", "underlying stress", "tranquility", "it is important to note".
 - Plain desk English. No padding.
@@ -1606,30 +1616,18 @@ today_date_str = df_analysis.index[-1].strftime('%Y-%m-%d')
 
 level_lines, level_list = level_facts(
     float(latest_vol) if latest_vol is not None else None, float(vol_hi), float(vol_lo), float(garch_ref),
-    garch['current_cond_vol'] if garch is not None else None, garch_forecast_10d, GARCH_HI, GARCH_LO,
+    garch['current_cond_vol'] if garch is not None else None, None if garch_flat else garch_forecast_10d,
+    GARCH_HI, GARCH_LO,
     corr_v=corr_now if has_corr else None, corr_lo_v=float(corr_lo) if has_corr else None,
     corr_hi_v=float(corr_hi) if has_corr else None, corr_label=compare_label)
-_gap_words = ("includes the price gap between two contracts" if _roll_gap is None else
-              "is mostly the price gap between two contracts, not a Brent price move"
-              if abs(_roll_gap) > abs(_last_new_ret) else
-              "is partly the price gap between two contracts")
-_worst_txt = (((f"Latest daily return ({recent_all.index[-1]:%d %b %Y}): {_last_ret:+.2f}% on the continuous "
-               "series, but this is a Brent roll day"
-               + (" (read from the latest price, which can still change)" if _roll_live else "")
-               + ": the series switched to the next contract, "
-               f"so the figure {_gap_words}"
-               + (f" (the contract it switched to moved {_last_new_ret * 100:+.2f}%)"
-                  if _last_new_ret is not None else "")
-               + f"; it is not checked against the daily-loss threshold of -{tail_thr:.2f}%. ")
-              if _last_is_roll else
-              (f"Latest daily return ({recent_all.index[-1]:%d %b %Y}): {_last_ret:+.2f}%, "
-               + ("beyond" if _tail_now else "within") + f" the daily-loss threshold of -{tail_thr:.2f}%. "))
-              + (f"The last loss beyond it was {tail_days.iloc[-1]:.2f}% on {tail_days.index[-1]:%d %b %Y}, "
-                 f"{(recent_all.index[-1] - tail_days.index[-1]).days} days before the data date: a past event, "
-                 "not a current signal." if len(tail_days) and not _tail_now else "")
-              + (" Brent roll days excluded." if IS_BRENT else ""))
-_worst_txt = " ".join(_worst_txt.split())
-levels_for_llm = "\n".join(f"- {s}" for s in level_lines + [_worst_txt])
+# The two change checks, for the LEVELS list: the latest change, where it sits and the band that counts as unusual.
+_change_txt = " ".join(
+    f"Latest {lbl} change ({_asof:%d %b %Y}): "
+    + ("not judged, it includes a contract roll." if c['latest'] is None else
+       f"{c['latest']:+.2f}%, at {rank_words(c)} of the {lbl} changes over {_ref_span}; unusual means below "
+       f"{c['lo']:.2f}% or above {c['hi']:+.2f}%, so it is {'' if c['fires'] else 'not '}unusual.")
+    for lbl, c in (("1-day", chk1), ("5-day", chk5)) if c is not None)
+levels_for_llm = "\n".join(f"- {s}" for s in level_lines + ([_change_txt] if _change_txt else []))
 
 narrative, error = None, None
 try:
@@ -1640,14 +1638,14 @@ try:
     avg_vol_v=float(avg_vol),
     var_95_v=float(var_95),
     garch_now=garch['current_cond_vol'] if garch is not None else None,
-    garch_10d=garch_forecast_10d,
+    garch_10d=None if garch_flat else garch_forecast_10d,
     garch_ref_v=float(garch_ref) if garch is not None else None,
     garch_ref_label=garch_ref_name,
     anomaly_types_str=anomaly_types_for_llm,
     past_breaches_str=past_breaches_for_llm,
     date_str=today_date_str,
     levels_str=levels_for_llm,
-    tail_fact_str=tail_roll_fact,
+    tail_fact_str=change_roll_fact,
     garch_fit_str=garch_fit_note,
     prewar_ref=_vs['prewar_ai'],
     check_window_str=ref_name,
@@ -1710,15 +1708,7 @@ st.download_button(
     mime="text/csv"
 )
 
-if news_rows:
-    st.download_button(
-        label="Download Recent Headlines (CSV)",
-        data=pd.DataFrame([{'Headline': a['title'], 'Site': a['domain'], 'Source country (GDELT)': a['country'],
-                            'Seen by GDELT (UTC)': f"{a['seen']:%Y-%m-%d %H:%M}", 'Link': a['url']}
-                           for a in news_rows]).to_csv(index=False),
-        file_name="recent_headlines.csv",
-        mime="text/csv"
-    )
+headlines_export_box = st.container()   # the headlines download, filled at the end with the headlines
 
 if not cr_df.empty:
     # Ranked table plus the raw Eurostat inputs behind it, so every number can be recomputed.
@@ -1751,5 +1741,98 @@ if not cr_df.empty:
         label=f"Download Country Exposure Data ({selected_year}, CSV)",
         data=cr_export.to_csv(index=False),
         file_name=f"country_{country_mode}_{selected_year}.csv",
+        mime="text/csv"
+    )
+
+
+# ─── Headlines, filled last ───
+def render_country_news(country):
+    """Up to 5 energy headlines from the last NEWS_DAYS days that name `country`, or one line saying why none."""
+    news_date_note()
+    arts, err, old = gdelt_try(news_data.build_query(country, "energy", commodity['news_term']), NEWS_DAYS)
+    energy_re = _word_pattern(commodity['keywords'] + ['energy', 'oil', 'gas', 'carbon', 'power', 'fuel',
+                                                       'electricity', 'pipeline', 'LNG', 'emission', 'climate',
+                                                       'tanker', 'refinery', 'fossil', 'renewable', 'heating',
+                                                       'Hormuz', 'ETS'])
+    # "price", "supply" and "sanction" alone let in budget and fiscal stories ("Bulgaria Risks EU Sanctions
+    # After Failing to Rein In Spending", 24 Nov 2026): a country headline needs an energy word.
+    rows, seen = [], set()
+    for a in arts:
+        h, k = a['title'], dedup_key(a['title'])
+        if not k or k in seen:
+            continue
+        if (energy_re.search(h) and mentions_country(h, country) and not is_non_news(h)
+                and not is_us_retail_fuel(h) and not is_stock_tip(h) and not is_sports(h)):
+            rows.append(a)
+            seen.add(k)
+        if len(rows) >= 5:
+            break
+    if rows:
+        st.markdown(headline_list_md(rows))
+        if old:
+            common.fold_caption(old, fold=False)
+        common.fold_caption(GDELT_NOTE)
+    elif err:
+        st.caption(f"No headlines this time: {err}.")
+    else:
+        st.caption(f"No energy headline from the last {NEWS_DAYS} days mentions {country} by name or adjective.")
+
+
+def render_recent_news():
+    """The commodity's headline list when at least NEWS_MIN_MARKET kept headlines are about the market, else one
+    dated line. Returns the headlines shown."""
+    news_date_note()
+    filter_note = (f"US stories are kept for {selected_commodity}, a US contract, and the filter does not require a "
+                   "European subject" if KEEP_US else
+                   "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
+                   "Qatar" if IS_GAS else
+                   "the filter drops US domestic stories; it does not require a European subject")
+    arts, err, old = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
+    # Newest first from GDELT; the caps keep one site from filling the list.
+    rows, seen, per_site = [], set(), {}
+    for a in arts:
+        k = dedup_key(a['title'])
+        if not k or k in seen or per_site.get(a['domain'], 0) >= PER_SITE_CAP:
+            continue
+        # Same test as the country headlines: a commodity keyword in it, no US-domestic story (except US contracts).
+        if not is_relevant(a['title'], commodity_kw_re, gas=IS_GAS, keep_us=KEEP_US):
+            continue
+        if IS_GAS and not is_european_gas(a['title']):
+            continue
+        seen.add(k)
+        per_site[a['domain']] = per_site.get(a['domain'], 0) + 1
+        rows.append(a)
+        if len(rows) >= MAX_HEADLINES:
+            break
+    if usable_list(rows):
+        st.markdown(headline_list_md(rows))
+        # Saved headlines carry their time on a line of its own, so the shortened note cannot hide it.
+        if old:
+            common.fold_caption(old, fold=False)
+        common.fold_caption(f"{len(rows)} of the {len(arts)} headlines GDELT returned for this search, at most "
+                            f"{MAX_HEADLINES} and at most {PER_SITE_CAP} per site, duplicates removed ({filter_note}). "
+                            + GDELT_NOTE)
+        return rows
+    why = err or (f"{sum(about_market(a['title']) for a in rows)} of the {len(arts)} headlines GDELT returned are "
+                  f"about the market, fewer than {NEWS_MIN_MARKET}")
+    st.caption(f"No usable headlines this week ({why}; searched {pd.Timestamp.now(tz='Europe/Berlin'):%d %b %Y %H:%M} "
+               "Berlin time).")
+    return []
+
+
+if country_news_box is not None:
+    country_news_wait.empty()
+    with country_news_box:
+        render_country_news(selected_country)
+news_wait.empty()
+with news_box:
+    news_rows = render_recent_news()
+if news_rows:
+    headlines_export_box.download_button(
+        label="Download Recent Headlines (CSV)",
+        data=pd.DataFrame([{'Headline': a['title'], 'Site': a['domain'], 'Source country (GDELT)': a['country'],
+                            'Seen by GDELT (UTC)': f"{a['seen']:%Y-%m-%d %H:%M}", 'Link': a['url']}
+                           for a in news_rows]).to_csv(index=False),
+        file_name="recent_headlines.csv",
         mime="text/csv"
     )

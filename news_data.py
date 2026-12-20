@@ -9,14 +9,17 @@ terms (section 15) do not allow taking metadata out of its feeds, so none of the
 
 GDELT allows one request every 5 seconds per address and answers HTTP 429 above that. A request waits for the
 gap, a 429 is retried once, and every failure raises NewsError with the reason, so the page can say why no
-headline came back and a failed query is not cached. The last successful answer per query is kept (last_good),
-so a refused request can fall back to headlines fetched earlier, labelled with their time.
+headline came back. A failure is remembered for FAIL_CACHE_S, so the page does not wait for GDELT again on every
+click. The last successful answer per query is kept (last_good), in memory and in LAST_GOOD_FILE (not in git), so a
+refused request can fall back to headlines fetched earlier, labelled with their time, also after a restart.
 """
 import html
 import json
+import os
 import re
 import threading
 import time
+from pathlib import Path
 
 import pandas as pd
 import requests
@@ -25,7 +28,8 @@ GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_CAP = 250            # the API returns at most this many articles per query (MAXRECORDS)
 MIN_GAP_S = 5.5            # GDELT: "Please limit requests to one every 5 seconds"
 RETRY_WAITS_S = (6.0,)   # wait before a second try after HTTP 429 (one retry: three tries of 30 s kept the Market page waiting two minutes, 16 Dec 2026)
-TIMEOUT_S = 20
+TIMEOUT_S = 10             # seconds; the page shows its statistics first, but a reader still waits for the headlines
+FAIL_CACHE_S = 600         # a failed query is not asked again for 10 minutes
 
 _lock = threading.Lock()
 _last_call = [0.0]
@@ -34,13 +38,50 @@ _last_call = [0.0]
 # visitors. When GDELT later refuses (HTTP 429, no answer), the page can show these with the time they were
 # fetched instead of no headline at all. Older than LAST_GOOD_MAX_AGE they are not used.
 LAST_GOOD_MAX_AGE = pd.Timedelta(hours=24)
+LAST_GOOD_FILE = Path(__file__).resolve().parent / "data" / "news_last_good.json"   # in .gitignore
 _last_good = {}
+_failed = {}               # (query, days) -> (clock time, message) of the last failure
+
+
+def _key(query, days):
+    return f"{int(days)}|{query}"
+
+
+def _read_file():
+    """The saved answers as {(query, days): (fetched_at, articles)}; {} when the file is missing or unreadable."""
+    try:
+        raw = json.loads(LAST_GOOD_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        try:
+            days, query = k.split("|", 1)
+            arts = [{**a, "seen": pd.Timestamp(a["seen"])} for a in v["articles"]]
+            out[(query, int(days))] = (pd.Timestamp(v["fetched_at"]), arts)
+        except (KeyError, ValueError, TypeError):
+            continue
+    return out
+
+
+def _save(query, days, fetched_at, arts):
+    """Keep this answer in memory and in LAST_GOOD_FILE (best effort: a read-only disk only loses the file)."""
+    _last_good[(query, int(days))] = (fetched_at, arts)
+    try:
+        saved = {_key(q, d): {"fetched_at": t.isoformat(), "articles": [{**a, "seen": a["seen"].isoformat()} for a in x]}
+                 for (q, d), (t, x) in {**_read_file(), (query, int(days)): (fetched_at, arts)}.items()}
+        LAST_GOOD_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LAST_GOOD_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(saved), encoding="utf-8")
+        os.replace(tmp, LAST_GOOD_FILE)
+    except OSError:
+        pass
 
 
 def last_good(query, days, now=None):
     """(fetched_at UTC Timestamp, articles still inside the `days` window) from the last successful fetch of this
-    query, or None when there is none or it is older than LAST_GOOD_MAX_AGE."""
-    hit = _last_good.get((query, int(days)))
+    query (this process, else LAST_GOOD_FILE), or None when there is none or it is older than LAST_GOOD_MAX_AGE."""
+    hit = _last_good.get((query, int(days))) or _read_file().get((query, int(days)))
     if hit is None:
         return None
     now = pd.Timestamp.now(tz="UTC") if now is None else now
@@ -131,12 +172,21 @@ def _parse(text):
         return json.loads(re.sub(r"[\x00-\x1f]", " ", text))
 
 
+def _fail(key, message, clock):
+    _failed[key] = (clock(), message)
+    return NewsError(message)
+
+
 def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic):
     """Articles matching `query` that GDELT saw in the last `days` days, newest first, at most GDELT_CAP.
     Returns a list of dicts: title, url, domain (the publisher's site), country (GDELT's source country),
     seen (pandas Timestamp, UTC: when GDELT first saw the article, close to but not always its publication
     time). An empty list means GDELT answered and found nothing. Raises NewsError when GDELT does not answer,
-    is still rate-limited after one retry, or answers with an error text."""
+    is still rate-limited after one retry, or answers with an error text, and for FAIL_CACHE_S after that without
+    asking again."""
+    key = (query, int(days))
+    if key in _failed and clock() - _failed[key][0] < FAIL_CACHE_S:
+        raise NewsError(_failed[key][1])
     params = {"query": query, "mode": "artlist", "format": "json", "maxrecords": str(GDELT_CAP),
               "timespan": f"{int(days)}d", "sort": "datedesc"}
     resp = None
@@ -147,8 +197,10 @@ def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic)
                 sleep(wait)
             try:
                 resp = get(GDELT_URL, params=params, timeout=TIMEOUT_S)
+            except requests.Timeout as e:
+                raise _fail(key, f"GDELT did not answer within {TIMEOUT_S} seconds", clock) from e
             except requests.RequestException as e:
-                raise NewsError(f"GDELT did not answer ({type(e).__name__})") from e
+                raise _fail(key, "GDELT could not be reached", clock) from e
             finally:
                 _last_call[0] = clock()
         if resp.status_code != 429:
@@ -156,19 +208,20 @@ def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic)
         if attempt < len(RETRY_WAITS_S):
             sleep(RETRY_WAITS_S[attempt])
     if resp.status_code == 429:
-        raise NewsError("GDELT limited the request rate (HTTP 429)")
+        raise _fail(key, "GDELT limited the request rate", clock)
     if resp.status_code != 200:
-        raise NewsError(f"GDELT answered HTTP {resp.status_code}")
+        raise _fail(key, f"GDELT answered with an error (HTTP {resp.status_code})", clock)
     body = resp.text.strip()
     if body in ("", "{}"):
+        _failed.pop(key, None)
         return []          # GDELT found nothing
     if not body.startswith("{"):
         # Errors come back as plain text with status 200 ("The specified phrase is too short.").
-        raise NewsError(f"GDELT returned an error message: {body[:120]}")
+        raise _fail(key, f"GDELT returned an error message: {body[:120]}", clock)
     try:
         data = _parse(body)
     except ValueError as e:
-        raise NewsError("GDELT returned text that is not valid JSON") from e
+        raise _fail(key, "GDELT returned text that is not valid JSON", clock) from e
     out = []
     for a in data.get("articles") or []:
         title = _clean_title(a.get("title"))
@@ -180,5 +233,6 @@ def fetch(query, days, get=requests.get, sleep=time.sleep, clock=time.monotonic)
             continue
         out.append({"title": title, "url": a.get("url", ""), "domain": a.get("domain", ""),
                     "country": a.get("sourcecountry", ""), "seen": seen})
-    _last_good[(query, int(days))] = (pd.Timestamp.now(tz="UTC"), out)
+    _failed.pop(key, None)
+    _save(query, days, pd.Timestamp.now(tz="UTC"), out)
     return out
