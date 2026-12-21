@@ -33,12 +33,14 @@ def test_carbon_selector_and_pages_use_the_euro_line_name():
     assert "selected_commodity = ctx.carbon['label']" in MARKET and "compare_label = ctx.carbon['label']" in MARKET
     # The visible Risk caption no longer names the USD line; its help note does.
     cap = RISK[RISK.index("if _EUR_LINE:\n    st.caption("):RISK.index("elif ctx.is_carbon or")]
-    assert "USD line appears only in the book's VaR" in cap and "The \"\n" not in cap
+    assert "so its moves carry no EUR/USD" in cap and "The \"\n" not in cap
 
 
 def test_risk_correlation_matrix_reads_carbon_on_its_euro_line():
-    blk = RISK[RISK.index("# The four instruments' correlations"):RISK.index("def _heatmap(")]
-    assert "common.returns_panel(start_date, end_date, CARBON_SHORT, common.eur_line(CARBON_TICKER))" in blk
+    # The 4x4 matrix went with the oil positions (round 4 book); the book's correlation line reads its own returns,
+    # whose carbon position is the euro line.
+    assert "common.returns_panel(start_date, end_date, CARBON_SHORT, common.eur_line(CARBON_TICKER))" not in RISK
+    assert "Correlation of the two positions' daily returns" in RISK
 
 
 # ─── 3. A 1-day change from a day without a trade ───

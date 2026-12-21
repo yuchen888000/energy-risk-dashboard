@@ -202,21 +202,25 @@ def _scenarios_from_page():
     raise AssertionError("SCENARIOS not found")
 
 
-def test_page_scenarios_include_2008_and_2020():
+def test_page_scenarios_are_the_gas_and_carbon_book_windows():
+    """The windows set by Brent's prices (2008, 2020, February 2022) are not used for the gas and carbon book."""
     sc = {d["name"]: d for d in _scenarios_from_page()}
-    assert (sc["Lehman collapse (2008)"]["first"], sc["Lehman collapse (2008)"]["last"]) == ("2008-09-15", "2008-10-27")
-    assert (sc["Covid and oil price war (2020)"]["first"],
-            sc["Covid and oil price war (2020)"]["last"]) == ("2020-03-06", "2020-03-31")
+    assert list(sc) == ["August 2022 gas peak", "Fall from the August 2022 peak", "2026 Iran war",
+                        "2026 US-Iran ceasefire"]
+    assert (sc["Fall from the August 2022 peak"]["first"],
+            sc["Fall from the August 2022 peak"]["last"]) == ("2022-08-29", "2022-10-10")
+    assert "Brent" not in " ".join(d["why"] for d in sc.values())
 
 
 @pytest.mark.skipif(os.environ.get("RUN_NETWORK_TESTS") != "1", reason="needs Yahoo Finance")
 def test_scenario_windows_follow_the_rule():
-    """The written end days of the 2008 and 2020 windows are Brent's lowest close in the first 30 trading days,
-    read the way the page reads Brent (common.long_close)."""
-    bz = common.long_close("BZ=F", pd.Timestamp("2026-11-20").date())
-    for d in _scenarios_from_page():
-        if d["first"] in ("2008-09-15", "2020-03-06"):
-            assert common.scenario_end(bz, d["first"]) == pd.Timestamp(d["last"])
+    """The fall from the August 2022 peak starts the trading day after TTF's record close and ends at TTF's lowest
+    close in its first 30 trading days, read the way the page reads TTF (common.long_close)."""
+    ttf = common.long_close("TTF=F", pd.Timestamp("2026-12-16").date())
+    d = {x["name"]: x for x in _scenarios_from_page()}["Fall from the August 2022 peak"]
+    assert ttf.dropna().idxmax() == pd.Timestamp("2022-08-26")
+    assert ttf.dropna().index[ttf.dropna().index > pd.Timestamp("2022-08-26")][0] == pd.Timestamp(d["first"])
+    assert common.scenario_end(ttf, d["first"]) == pd.Timestamp(d["last"])
 
 
 def test_replay_fixed_quantity_through_a_negative_price():
@@ -366,25 +370,26 @@ def test_mahalanobis_of_joint_moves():
 def test_hypothetical_rows_single_factor_and_narratives():
     rng = np.random.default_rng(4)
     idx = pd.bdate_range("2021-10-01", periods=250)
-    z = rng.normal(size=(250, 3))
-    rets = pd.DataFrame({"TTF Natural Gas": 0.05 * z[:, 0], "Brent Crude Oil": 0.02 * (0.3 * z[:, 0] + z[:, 1]),
-                         "EU Carbon ETC": 0.02 * z[:, 2]}, index=idx)
+    z = rng.normal(size=(250, 2))
+    rets = pd.DataFrame({"TTF Natural Gas": 0.05 * z[:, 0], "EU Carbon ETC": 0.02 * (0.3 * z[:, 0] + z[:, 1])},
+                        index=idx)
     shocks = {k: dict(up=(0.5, "W"), down=(-0.4, "W")) for k in rets}
-    pos = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6}
+    pos = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 2e6}
     rows = common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True)
-    single = [r for r in rows if r["type"] == "single factor"]
-    assert len(single) == 4 and single[0]["pnl"] == pytest.approx(5e6)
-    gulf = next(r for r in rows if r["name"] == "Gulf supply disruption")
-    assert gulf["pnl"] == pytest.approx(10e6 * 0.5 - 5e6 * 0.5)
-    rets.loc[idx[100]:, "EU Carbon ETC"] = np.nan                 # too few carbon returns in the stress period
-    rows = common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True)
-    # Carbon is not held and cannot be computed: no empty row (2026-12 audit r/20).
-    assert all(r["name"] != "Carbon market shock" for r in rows)
-    rows = common.hypothetical_rows(shocks, rets, dict(pos, **{"EU Carbon ETC": 3e6}), "EU Carbon ETC", True)
-    carbon = next(r for r in rows if r["name"] == "Carbon market shock")
-    assert carbon["pnl"] is None and carbon["missing"] == ["EU Carbon ETC"]
-    assert all(r["name"] != "Carbon market shock"
-               for r in common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", False))
+    # Both positions long: only the falls, which lose; no joint row without a real joint window.
+    assert [r["name"] for r in rows] == ["TTF Natural Gas fall", "EU Carbon ETC fall"]
+    assert rows[0]["pnl"] == pytest.approx(-4e6) and rows[1]["pnl"] == pytest.approx(-0.8e6)
+    joint = {"TTF Natural Gas": -0.3, "EU Carbon ETC": -0.1}
+    rows = common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True, joint=joint)
+    j = next(r for r in rows if r["name"] == "TTF Natural Gas and EU Carbon ETC fall")
+    assert j["moves"] == {"TTF Natural Gas": (-0.3, "J"), "EU Carbon ETC": (-0.1, "J")}
+    assert j["pnl"] == pytest.approx(-3.2e6) and j["bound"] == pytest.approx(-4.8e6)
+    # A carbon proxy fund is not an allowance price: no joint row.
+    assert all(r["name"] != j["name"]
+               for r in common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", False, joint=joint))
+    # A short position's rise is a loss and gets its row.
+    rows = common.hypothetical_rows(shocks, rets, {"TTF Natural Gas": -10e6}, "EU Carbon ETC", True)
+    assert [r["name"] for r in rows] == ["TTF Natural Gas rise"]
 
 
 # ─── Page text: no forecasts, no dashes, no semicolons ───
@@ -423,7 +428,7 @@ def test_summary_lines_above_and_below():
     below = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
     assert "below it by €1.74m" in below[1] and "-€5.76m" in below[0] and "placeholder" not in below[1]
     above = common.summary_lines(dict(worst, pnl=-9e6), 2, 7.5e6, True, None, [], 0, None)
-    assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[0]
+    assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[2]
 
 
 def test_summary_says_when_the_loss_is_out_of_reach():
@@ -442,7 +447,7 @@ def test_summary_says_when_the_loss_is_out_of_reach():
     # A short leg can still lose the limit by rising alone (2026-12 audit r/34): WTI +10, Brent -10, Brent +75%.
     assert s == ("Along the most plausible direction, losing €7.5m needs WTI Crude Oil to fall by 100% or more, "
                  "which no price can do with fixed quantities. The short Brent Crude Oil position loses it alone if "
-                 "Brent Crude Oil rises +75%, the other legs unchanged.")
+                 "Brent Crude Oil rises +75%, the other positions unchanged.")
     alt = common.reverse_short_leg(["WTI Crude Oil", "Brent Crude Oil"], rv)
     assert alt["alone"] == "Brent Crude Oil" and list(alt["r"]) == [0.0, 0.75]
     assert sum(alt["pnl"]) == pytest.approx(-7.5e6)
@@ -544,33 +549,23 @@ def test_ten_day_summary_sigma_is_the_daily_volatility():
     assert sm["k_down"] == pytest.approx(abs(mv.min()) / (sm["sigma"] * np.sqrt(10)))
 
 
-def test_narrative_moves_the_other_positions_by_their_conditional_mean():
+def test_joint_row_moves_another_position_by_its_conditional_mean():
+    """A position that the joint scenario does not move itself takes its conditional mean given the two core moves
+    ([C]), cut to its own worst move."""
     rng = np.random.default_rng(6)
     idx = pd.bdate_range("2021-10-01", periods=250)
     z = rng.normal(size=(250, 3))
-    rets = pd.DataFrame({"TTF Natural Gas": 0.04 * (0.5 * z[:, 1] + z[:, 0]), "Brent Crude Oil": 0.02 * z[:, 1],
-                         "EU Carbon ETC": 0.02 * (0.3 * z[:, 0] + z[:, 2])}, index=idx)
-    rets.iloc[5, 0] = np.nan                                     # a gap: the covariance uses common rows only
+    rets = pd.DataFrame({"TTF Natural Gas": 0.04 * z[:, 0], "EU Carbon ETC": 0.02 * (0.3 * z[:, 0] + z[:, 1]),
+                         "X": 0.03 * (0.5 * z[:, 0] + z[:, 2])}, index=idx)
     shocks = {k: dict(up=(0.5, "W"), down=(-0.4, "W"), own=(-0.9, 0.9)) for k in rets}
-    pos = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6, "EU Carbon ETC": 3e6}
-    demand = next(r for r in common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True)
-                  if r["name"] == "Demand collapse")
-    blk = rets.dropna()
-    cov = blk.cov().values
-    # Carbon is held, so it falls by its own shock with Brent (EU carbon fell with oil in March 2020); TTF is the
-    # conditional mean given both.
-    core = np.array([-0.4, -0.4])
-    beta = cov[0, [1, 2]] @ np.linalg.solve(cov[np.ix_([1, 2], [1, 2])], core)
-    expected = -5e6 * -0.4 + 3e6 * -0.4 + 10e6 * beta
-    assert demand["pnl"] == pytest.approx(expected, rel=1e-10)
-    assert demand["moves"]["TTF Natural Gas"][1] == "C"
-    assert demand["moves"]["EU Carbon ETC"] == (-0.4, "W")
-    # Not held: carbon is not a core factor, and Brent alone drives the others.
-    pos2 = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6}
-    demand2 = next(r for r in common.hypothetical_rows(shocks, rets, pos2, "EU Carbon ETC", True)
-                   if r["name"] == "Demand collapse")
-    beta2 = cov[0, 1] / cov[1, 1]
-    assert demand2["pnl"] == pytest.approx(-5e6 * -0.4 + 10e6 * beta2 * -0.4, rel=1e-10)
+    pos = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 2e6, "X": 1e6}
+    joint = {"TTF Natural Gas": -0.3, "EU Carbon ETC": -0.1}
+    row = next(r for r in common.hypothetical_rows(shocks, rets, pos, "EU Carbon ETC", True, joint=joint)
+               if r["type"] == "narrative")
+    cov = rets.cov().values
+    beta = cov[2, [0, 1]] @ np.linalg.solve(cov[np.ix_([0, 1], [0, 1])], np.array([-0.3, -0.1]))
+    assert row["moves"]["X"] == (pytest.approx(beta), "C")
+    assert row["pnl"] == pytest.approx(10e6 * -0.3 + 2e6 * -0.1 + 1e6 * beta)
 
 
 def test_joint_ten_day_skips_long_spans():
@@ -593,7 +588,7 @@ def test_summary_compares_the_10_day_loss_with_the_10_day_limit_only():
     # A 10-day loss is not set against the 1-day VaR limit (2026-12 audits r/15, r/31, r/36).
     worst = dict(name="Y", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     lines = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
-    assert lines[0] == "Worst scenario on this page: Y (single factor, 10 days), book P&L -€5.76m."
+    assert lines[0] == "Worst 10-day scenario: Y (single factor), book P&L -€5.76m."
     assert "VaR 95% limit" not in " ".join(lines) and "below it by €1.74m" in lines[1]
     src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
     assert "x VaR 95% limit (1-day)" not in src
@@ -603,13 +598,13 @@ def test_summary_says_how_the_scenarios_and_the_reverse_test_fit():
     names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
     below = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     last = common.summary_lines(below, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("Both agree: no scenario loses the limit")
+    assert last.startswith("Both agree: no 10-day scenario loses the 10-day loss limit")
     above = dict(below, pnl=-9.39e6)
     last = common.summary_lines(above, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("So the limit is lost only with the scenario's combination of moves")
+    assert last.startswith("So the 10-day loss limit is lost only with the scenario's combination of moves")
     inside = dict(_rev_ttf(), r=np.array([-0.5, -0.007, 0.017]))
     last = common.summary_lines(below, 0, 7.5e6, True, inside, names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("The scenarios stay within the limit, but the reverse test reaches it")
+    assert last.startswith("The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it")
     for t in (last,):
         assert not FORBIDDEN.search(t)
 
@@ -636,8 +631,13 @@ def test_small_helpers():
         ["usd_future", "usd_future", "usd_fund", "usd_fund", "eur", "eur"]
     assert common.book_panel_tickers("EU Carbon ETC", "CARB.L")["EU Carbon ETC"] == "CARB.MI"
     assert common.book_panel_tickers("Clean Energy Proxy", "ICLN")["Clean Energy Proxy"] == "ICLN"
-    assert [n["name"] for n in common.narratives("EU Carbon ETC", False)] == ["Gulf supply disruption",
-                                                                             "Demand collapse"]
+    assert common.book_panel_tickers("EU Carbon ETC", "CARB.L") == {"TTF Natural Gas": "TTF=F",
+                                                                     "EU Carbon ETC": "CARB.MI"}
+    both = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 2e6}
+    assert common.narratives("EU Carbon ETC", False, None, both) == []          # a proxy fund: no joint scenario
+    assert [n["name"] for n in common.narratives("EU Carbon ETC", True, None, both)] == \
+        ["TTF Natural Gas and EU Carbon ETC fall"]
+    assert common.narratives("EU Carbon ETC", True, None, {"TTF Natural Gas": 10e6}) == []
     assert common.pct(-0.001) == "-0.1%" and common.pct(-0.76) == "-76%"
     assert common.eur_m(-5.76e6) == "-€5.76m" and common.eur_m(4e4) == "+€0.04m"
 
@@ -707,8 +707,8 @@ def test_risk_page_tables_and_brent_date():
     assert "def _table(df):" in src and "common.show_table(df)" in src
     # Positions in the Positions & Limits table stay numbers (0.25 is not shown as "+0.2").
     assert "f\"{v:+.1f}\"" not in sec5
-    assert "Jul 2007 to {end_date" not in src and "Jul 2007 to {_brent_last" in src
-    assert '_brent_last = _ref["last"] if _ref else end_date' in src
+    # No oil position: nothing in the book's sections is read from Brent.
+    assert "_brent_last" not in src and "_brent_rolls" not in src
 
 
 def test_streamlit_minimum_version():
@@ -751,8 +751,12 @@ def test_reverse_sentence_leads_with_the_price_level():
                                 summ=_SUMM_TTF, prices=prices)[0]
     # 67.00 x (1 - 0.759) = 16.147
     assert line == ("Reverse stress test: with fixed quantities, losing €7.5m in 10 days takes TTF Natural Gas from "
-                    "€67.00/MWh to about €16.15/MWh (-76%). TTF Natural Gas goes beyond its worst 10-day fall in the "
+                    "67.00 €/MWh to about 16.15 €/MWh (-76%). TTF Natural Gas goes beyond its worst 10-day fall in the "
                     "data (-57.6%, ending 21 Mar 2022).")
+    # A long-only book: only falls reach the 10-day loss limit.
+    long_only = dict(_rev_ttf(), w=np.array([10e6, 2e6]), r=np.array([-0.759, -0.1]))
+    assert common.reverse_sentence(["TTF Natural Gas", "EU Carbon ETC"], long_only, prices, _SUMM_TTF).endswith(
+        "The book is long only, so only falls can reach the 10-day loss limit: a rise is a gain.")
     assert "Mahalanobis" not in line and "sum of daily returns" not in line
     within = common.reverse_sentence(names, dict(_rev_ttf(), r=np.array([-0.5, -0.007, 0.017])), prices, _SUMM_TTF)
     assert within.endswith("(-50%). That is within its worst 10-day fall in the data (-57.6%).")
@@ -762,9 +766,9 @@ def test_reverse_rows_give_prices_and_worst_moves():
     names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
     rows = common.reverse_rows(names, _rev_ttf(), {"TTF Natural Gas": 67.0, "Brent Crude Oil": 86.18}, _SUMM_TTF,
                                as_of=pd.Timestamp("2026-12-16"))
-    assert rows[0]["Price on 16 Dec 2026"] == "€67.00/MWh" and rows[0]["After the move, about"] == "€16.15/MWh"
+    assert rows[0]["Price on 16 Dec 2026"] == "67.00 €/MWh" and rows[0]["After the move, about"] == "16.15 €/MWh"
     assert rows[0]["Worst 10-day move in the data, same direction"] == "-57.6% (ending 21 Mar 2022)"
-    assert rows[1]["After the move, about"] == "$85.58/bbl"
+    assert rows[1]["After the move, about"] == "85.58 $/barrel"
     assert rows[2]["Price on 16 Dec 2026"] == "" and rows[2]["Worst 10-day move in the data, same direction"] == ""
     assert rows[0]["P&L (€m)"] == pytest.approx(-7.59)
 
@@ -820,12 +824,44 @@ def test_fold_caption_never_cuts_after_a_label(monkeypatch):
 def test_summary_lines_names_left_out_scenarios():
     worst = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     line = common.summary_lines(worst, ["Lehman collapse (2008)", "Covid and oil price war (2020)"], 7.5e6, True,
-                                None, [], 0, None)[0]
+                                None, [], 0, None)[-1]
     assert ("2 historical scenarios are left out because a held position has no data in the window"
             ": Lehman collapse (2008), Covid and oil price war (2020).") in line
     assert "1 historical scenario is left out" in common.summary_lines(worst, ["Lehman collapse (2008)"], 7.5e6,
-                                                                        True, None, [], 0, None)[0]
-    assert "left out" not in common.summary_lines(worst, [], 7.5e6, True, None, [], 0, None)[0]
+                                                                        True, None, [], 0, None)[-1]
+    assert "left out" not in " ".join(common.summary_lines(worst, [], 7.5e6, True, None, [], 0, None))
+
+
+def test_replayed_window_is_not_set_against_the_10_day_limit():
+    """A 31-day replay loss is given over its own days, never as a share of the 10-day loss limit (r5 review)."""
+    worst = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
+    rp = dict(name="Fall from the August 2022 peak", pnl=-6.01e6, days=31)
+    lines = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None, replay=rp)
+    assert lines[0] == "Worst 10-day scenario: TTF Natural Gas fall (single factor), book P&L -€5.76m."
+    assert "below it by €1.74m" in lines[1]
+    assert lines[2] == ("Worst replayed window: Fall from the August 2022 peak, book P&L -€6.01m over 31 trading "
+                        "days. It is not compared with the 10-day loss limit, which is for 10 days.")
+    # A historical window passed as the worst scenario is moved to the replay line: no limit comparison.
+    hist = dict(name="X", type="historical", horizon="31 trading days", pnl=-9e6, days=31)
+    lines = common.summary_lines(hist, 0, 7.5e6, True, None, [], 0, None)
+    assert len(lines) == 1 and "above it" not in lines[0] and "%" not in lines[0]
+    src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
+    assert 'type="historical"' not in src and "_worst_replay" in src
+
+
+def test_forward_curve_drops_a_repeated_last_row(monkeypatch):
+    """Yahoo can repeat its last row (fault test yf_duplast): the curve keeps one row per date, the last."""
+    idx = pd.bdate_range("2026-11-02", "2026-12-18")
+    syms = ["CLF27.NYM", "CLG27.NYM", "CLH27.NYM"]
+    px = pd.DataFrame({s: np.linspace(70, 72, len(idx)) + i for i, s in enumerate(syms)}, index=idx)
+    data = pd.concat({"Close": px, "High": px + 0.5, "Low": px - 0.5}, axis=1)
+    data = pd.concat([data, data.iloc[[-1]]])
+    monkeypatch.setattr(common, "_curve_download", lambda symbols, start: data[[c for c in data.columns
+                                                                                 if c[1] in symbols]])
+    monkeypatch.setattr(common, "shared_download", lambda t, s: pd.DataFrame())
+    import datetime as dt
+    curve = common.forward_curve("CL", today=dt.date(2026, 12, 18))
+    assert len(curve) and curve["Contract"].is_unique
 
 
 # ─── 15 Dec 2026: reverse stress compared in its own measure, closes at or below zero named ───
@@ -882,60 +918,24 @@ def _two_regimes():
     return stress, recent
 
 
-def test_conditional_mean_keeps_the_covariance_worse_for_the_book():
-    stress, recent = _two_regimes()
-    shocks = {k: dict(up=(0.6, "W"), down=(-0.5, "W"), own=(-0.5, 0.6)) for k in stress}
-    pos = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 3e6}
-    rows = common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True, recent_rets=recent)
-    carbon = next(r for r in rows if r["name"] == "Carbon market shock")
-    names = ["EU Carbon ETC", "TTF Natural Gas"]
-    m_s = common.conditional_moves(stress[names].cov().values, names, {"EU Carbon ETC": -0.5})["TTF Natural Gas"]
-    m_r = common.conditional_moves(recent[names].cov().values, names, {"EU Carbon ETC": -0.5})["TTF Natural Gas"]
-    assert m_s > 0 > m_r                       # the stress period alone gives gas up as carbon halves
-    assert carbon["cov"] == "recent"
-    assert carbon["moves"]["TTF Natural Gas"] == (pytest.approx(max(m_r, -0.5)), "C" if m_r >= -0.5 else "W")
-    assert carbon["pnl"] == pytest.approx(3e6 * -0.5 + 10e6 * max(m_r, -0.5))
-    # Without the last 3 years only the stress period is left.
-    only = next(r for r in common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True)
-                if r["name"] == "Carbon market shock")
-    assert only["cov"] == "stress" and only["pnl"] > carbon["pnl"]
-
-
-def test_conditional_mean_is_cut_to_the_own_worst_move():
-    stress, _ = _two_regimes()
-    shocks = {k: dict(up=(0.6, "W"), down=(-0.5, "W"), own=(-0.5, 0.6)) for k in stress}
-    shocks["TTF Natural Gas"] = dict(up=(2.0, "B"), down=(-0.9, "B"), own=(-0.05, 0.05))
-    rows = common.hypothetical_rows(shocks, stress, {"TTF Natural Gas": 10e6, "EU Carbon ETC": 3e6},
-                                    "EU Carbon ETC", True)
-    carbon = next(r for r in rows if r["name"] == "Carbon market shock")
-    assert carbon["moves"]["TTF Natural Gas"] == (0.05, "W")     # cut to its own worst rise, not the borrowed one
-
-
-def test_gas_falls_oil_rises_scenario_uses_one_real_window():
+def test_joint_scenario_uses_one_real_window():
+    """The joint row moves TTF and carbon by one real window; the two own worst falls stacked are a bound only."""
     stress, recent = _two_regimes()
     shocks = {"TTF Natural Gas": dict(up=(2.08, "W"), down=(-0.576, "W"), own=(-0.576, 2.08)),
-              "Brent Crude Oil": dict(up=(0.601, "W"), down=(-0.511, "W"), own=(-0.511, 0.601)),
-              "EU Carbon ETC": dict(up=(0.587, "B"), down=(-0.499, "B"), own=(-0.3, 0.4))}
-    pos = {"TTF Natural Gas": 10e6, "Brent Crude Oil": -5e6, "EU Carbon ETC": 3e6}
-    # Without a joint window the row is not computed (two record moves from different years are not a scenario).
+              "EU Carbon ETC": dict(up=(0.231, "W"), down=(-0.353, "W"), own=(-0.353, 0.231))}
+    pos = {"TTF Natural Gas": 10e6, "EU Carbon ETC": 2.08e6}
     rows = common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True, recent_rets=recent)
-    assert not any(r["name"] == "Gas falls as oil rises" for r in rows)
-    joint = {"TTF Natural Gas": -0.492, "Brent Crude Oil": 0.092}       # the window to 05 Jan 2022 (r/19)
+    assert not any(r["type"] == "narrative" for r in rows)
+    joint = {"TTF Natural Gas": -0.438, "EU Carbon ETC": -0.199}       # the window 26 Aug to 12 Sep 2022
     rows = common.hypothetical_rows(shocks, stress, pos, "EU Carbon ETC", True, recent_rets=recent, joint=joint)
-    row = next(r for r in rows if r["name"] == "Gas falls as oil rises")
-    assert row["moves"]["TTF Natural Gas"] == (-0.492, "J") and row["moves"]["Brent Crude Oil"] == (0.092, "J")
-    c = row["moves"]["EU Carbon ETC"][0]
-    assert row["pnl"] == pytest.approx(10e6 * -0.492 - 5e6 * 0.092 + 3e6 * c)
-    # The stacked own worst moves are kept only as a bound, worse than the real window.
-    assert row["bound"] < row["pnl"]
-    names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
-    cov = {"stress": stress, "recent": recent}[row["cov"]][names].cov().values * 10
-    cs = common.conditional_moves(cov, names, {"TTF Natural Gas": -0.576, "Brent Crude Oil": 0.601})["EU Carbon ETC"]
-    assert row["bound"] == pytest.approx(10e6 * -0.576 - 5e6 * 0.601 + 3e6 * min(max(cs, -0.3), 0.4))
+    row = next(r for r in rows if r["type"] == "narrative")
+    assert row["moves"] == {"TTF Natural Gas": (-0.438, "J"), "EU Carbon ETC": (-0.199, "J")}
+    assert row["pnl"] == pytest.approx(10e6 * -0.438 + 2.08e6 * -0.199)
+    assert row["bound"] == pytest.approx(10e6 * -0.576 + 2.08e6 * -0.353) and row["bound"] < row["pnl"]
     worst = min(({"name": r["name"], "type": r["type"], "horizon": "10 days", "pnl": r["pnl"], "days": 10}
                  for r in rows if r["pnl"] is not None), key=lambda r: r["pnl"])
     lines = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None)
-    assert worst["name"] in lines[0] and "an example value" in lines[1]
+    assert worst["name"] == "TTF Natural Gas fall" and "example values" in lines[1]
 
 
 def test_worst_joint_window_needs_both_moves_together():
@@ -957,12 +957,9 @@ def test_worst_joint_window_needs_both_moves_together():
     assert jw["end"] - jw["start"] <= pd.Timedelta(days=common.TEN_DAY_SPAN)
     assert common.worst_joint_window({"TTF Natural Gas": ttf, "Brent Crude Oil": bz}, kinds, None, pos,
                                      {"TTF Natural Gas": "up", "Brent Crude Oil": "down"}) is None
-    # The mirror book gets the mirror scenario; a book with TTF and Brent on the same side gets none.
-    assert [n["name"] for n in common.narratives("EU Carbon ETC", True, None,
-                                                 {"TTF Natural Gas": -1, "Brent Crude Oil": 1})][-1] == \
-        "Gas rises as oil falls"
-    assert all("Gas" not in n["name"] for n in common.narratives("EU Carbon ETC", True, None,
-                                                                 {"TTF Natural Gas": 1, "Brent Crude Oil": 1}))
+    # The book's joint scenario moves both positions against it.
+    assert common.narratives("EU Carbon ETC", True, None, {"TTF Natural Gas": 1, "EU Carbon ETC": 1})[0]["core"] \
+        == {"TTF Natural Gas": "down", "EU Carbon ETC": "down"}
 
 
 def test_severity_shocks_keep_the_own_worst_moves():
@@ -1001,7 +998,7 @@ def test_held_leg_without_data_is_named():
 
 def test_book_text_labels_examples_and_new_window():
     src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
-    assert "Example values, not a desk's" in src and "(example limit)" in src
+    assert "Example values, not a desk's" in src and "(example values)" in src
     assert "a placeholder" not in src and "Placeholder" not in src
     assert "can understate the risk" not in src and "common.var_scale_to_pass(" in src
     sc = {d["name"]: d for d in _scenarios_from_page()}

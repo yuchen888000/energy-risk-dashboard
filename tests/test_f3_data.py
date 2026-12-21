@@ -217,29 +217,36 @@ def test_icln_fallback_says_it_is_not_a_carbon_price():
 
 def test_missing_book_legs_names_a_held_leg(monkeypatch):
     idx = pd.bdate_range("2026-06-01", "2026-12-16")
-    full = {t: pd.DataFrame({t: np.linspace(50, 60, len(idx))}, index=idx)
-            for t in ("TTF=F", "CL=F", "CARB.MI", "EURUSD=X")}
-    full["BZ=F"] = pd.DataFrame()
+    full = {t: pd.DataFrame({t: np.linspace(50, 60, len(idx))}, index=idx) for t in ("TTF=F", "EURUSD=X")}
+    full["CARB.MI"] = pd.DataFrame()
     monkeypatch.setattr(common, "shared_download", lambda t, s: full[t])
     monkeypatch.setattr(common, "futures_row_state", lambda day, now=None: "close")
-    pos = {"TTF Natural Gas": 10.0, "WTI Crude Oil": 0.0, "Brent Crude Oil": -5.0, "EU Carbon ETC": 3.0}
+    pos = {"TTF Natural Gas": 10.0, "EU Carbon ETC": 2.0}
     miss = common.missing_book_legs(idx[0], idx[-1], pos, "EU Carbon ETC", "CARB.L")
-    assert [m["name"] for m in miss] == ["Brent Crude Oil"]
-    assert miss[0]["position"] == -5.0 and "no prices" in miss[0]["reason"]
-    # A leg at zero is not listed even without data.
-    pos["Brent Crude Oil"] = 0.0
+    assert [m["name"] for m in miss] == ["EU Carbon ETC"]
+    assert miss[0]["position"] == 2.0 and "no prices" in miss[0]["reason"]
+    # A position at zero is not listed even without data.
+    pos["EU Carbon ETC"] = 0.0
     assert common.missing_book_legs(idx[0], idx[-1], pos, "EU Carbon ETC", "CARB.L") == []
+    # Both positions are in euros: no book series without its own prices.
+    assert common.book_returns_panel.__wrapped__(idx[0], idx[-1], "EU Carbon ETC", "CARB.L") is None
 
 
-def test_missing_book_legs_without_eurusd(monkeypatch):
+def test_book_needs_no_eurusd(monkeypatch):
+    """The gas and carbon book is in euros (TTF, and EU Carbon ETC on its euro line): EUR/USD missing changes
+    nothing. A USD proxy fund still needs it."""
     idx = pd.bdate_range("2026-06-01", "2026-12-16")
-    full = {t: pd.DataFrame({t: np.linspace(50, 60, len(idx))}, index=idx) for t in ("TTF=F", "CL=F", "BZ=F")}
+    full = {t: pd.DataFrame({t: np.linspace(50, 60, len(idx))}, index=idx) for t in ("TTF=F", "CARB.MI", "KRBN")}
     full["EURUSD=X"] = pd.DataFrame()
     monkeypatch.setattr(common, "shared_download", lambda t, s: full[t])
     monkeypatch.setattr(common, "futures_row_state", lambda day, now=None: "close")
-    miss = common.missing_book_legs(idx[0], idx[-1], {"TTF Natural Gas": 1.0, "WTI Crude Oil": 2.0},
-                                    "EU Carbon ETC", "CARB.L")
-    assert [m["name"] for m in miss] == ["WTI Crude Oil"] and "EUR/USD" in miss[0]["reason"]
+    pos = {"TTF Natural Gas": 1.0, "EU Carbon ETC": 0.2}
+    assert common.missing_book_legs(idx[0], idx[-1], pos, "EU Carbon ETC", "CARB.L") == []
+    panel = common.book_returns_panel.__wrapped__(idx[0], idx[-1], "EU Carbon ETC", "CARB.L")
+    assert list(panel.columns) == ["TTF Natural Gas", "EU Carbon ETC"]
+    miss = common.missing_book_legs(idx[0], idx[-1], {"TTF Natural Gas": 1.0, "Global Carbon": 0.2},
+                                    "Global Carbon", "KRBN")
+    assert [m["name"] for m in miss] == ["Global Carbon"] and "EUR/USD" in miss[0]["reason"]
 
 
 # ─── 7. One fetch for the header and the curve front ───
