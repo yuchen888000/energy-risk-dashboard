@@ -34,6 +34,8 @@ CHECK_DAYS = 252       # base rates of the statistical checks: the last 252 trad
 VOL_LO_PCT, VOL_HI_PCT = 5, 95       # volatility and correlation checks: percentiles of the last 3 years
 GARCH_HI, GARCH_LO = 1.30, 0.70      # GARCH forecast vs the 3-year average 30-day volatility
 MOVE_LO_PCT, MOVE_HI_PCT = 1, 99     # 1-day and 5-day change checks: the outer 1% on each side of 3 years
+NEAR_SHARE = 0.10                    # a change within 10% of its threshold is "close to the line" (audit r/13)
+BASE_MOVE = 3.0                      # base day of the 5-day change moved more than this (%): say so (audit r/16)
 GARCH_MIN_ALPHA = 0.01               # below this the fitted GARCH barely reacts to new returns: its checks are n/a
 ROLLING_FUTURES = ('TTF=F', 'CL=F', 'BZ=F', 'HO=F')
 # The AI comment on the two US contracts added on 16 Dec 2026 must not call them the European benchmarks.
@@ -47,16 +49,21 @@ AI_MAX_TOKENS = 600                  # the summary is under 100 words
 with st.sidebar.expander("Methodology: Market page"):
     st.markdown("""
     - **Answer at the top**: the price and the 1-day and 5-day changes of the price block, judged by the change
-      checks below. A dated event from the Risk page's event list is named when one falls in the 5 days judged;
-      the page states no other reason for a move. "To watch" is one hand-checked line with its date and source,
-      hidden after its last day and for an end date in the past.
+      checks below. For EU Carbon ETC the answer and all checks use its euro line (CARB.MI, the same ETC), which
+      trades on more days than the USD line, once it has 250 returns in the check window. "Close to the line" means within 10% of a threshold; the answer
+      writes out the band of a change that fires or is close to it, and the table gives every band. When the day
+      before the 5-day window moved more than 3%, one sentence gives the change from the day before it. For the
+      latest data, one sentence shows what moved over the same 5 days: Brent and carbon for TTF, Brent and the crack spread for
+      diesel, Brent minus WTI of one delivery month for oil. A dated event from the Risk page's event list is named
+      when one falls in the 5 days judged; beyond these, the page states no reason for a move. "To watch" is one
+      hand-checked line with its date and source; after its last day a line computed from the publisher's calendar
+      replaces it. Neither is shown for an end date in the past.
     - **Country exposure**: Eurostat data only (nrg_ind_id, nrg_bal_c, nrg_ind_ren,
       env_air_gge, nama_10_gdp), no hand-entered value and no composite score. For gas
       and oil, countries are ranked by net imports of that fuel as a share of all their
       energy: the fuel's share of gross available energy times its import dependency.
       For carbon, by greenhouse-gas emissions per euro of GDP at 2020 prices. Diesel is ranked as oil
-      (Eurostat's measure covers crude oil and all oil products together); copper has no country
-      section, because Eurostat's energy balances do not cover metals. Values Eurostat
+      (Eurostat's measure covers crude oil and all oil products together). Values Eurostat
       flags as provisional are marked (p). Storage, supplier concentration and LNG capacity
       are not included.
     - **Recent headlines**: from the GDELT Project's DOC 2.0 API (gdeltproject.org), which
@@ -83,9 +90,9 @@ with st.sidebar.expander("Methodology: Market page"):
       storage word such as storage, inventories, injection or full is there too), pages that
       are not news (exchange product pages, bare report titles), stock-market, index, fund and
       crypto stories (Wall Street, Sensex, ETFs, bitcoin, share-price technicals, foreign portfolio
-      flows), and, except for WTI, diesel and copper,
-      US-domestic stories with no link to Europe. WTI, NY Harbor diesel and COMEX copper are US
-      contracts, so US inventory, production and tariff stories are kept for them.
+      flows), and, except for WTI and diesel,
+      US-domestic stories with no link to Europe. WTI and NY Harbor diesel are US
+      contracts, so US inventory and production stories are kept for them.
     - **Statistical checks**: volatility above the 95th or below the 5th percentile of the
       last 750 trading days up to the end date (3 years; longer where stale prices of a
       suspension are excluded, shorter where the data start later, and the page then gives
@@ -94,7 +101,8 @@ with st.sidebar.expander("Methodology: Market page"):
       check is fitted on the returns of that window), 30-day correlation outside its 5th to
       95th percentile range over its last 750 values, and 1-day and 5-day changes beyond the
       1st or 99th percentile of the same changes in that window, in either direction (Brent roll
-      days excluded). The 1-day and 5-day changes judged are those of the price header. The two
+      days excluded). A contract roll line shows only when the roll moves the 30-day volatility by more than one
+      point, as on the Risk page; otherwise it is in the method note. The 1-day and 5-day changes judged are those of the price header. The two
       GARCH checks show n/a when the fitted model barely reacts to new returns (alpha below 0.01).
       Nothing after the end date is used. Each check shows on how many of the last 252 trading
       days with a price it fired, and the dates those 252 days run from and to. With fewer than 20 returns in the latest
@@ -122,12 +130,27 @@ common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 conclusion_box = st.container()
 _header = common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date,
                                    start_date)
+# Carbon: the answer and every check use the ETC's euro line (common.eur_line: CARB.MI, the same ETC on Borsa Italiana),
+# as the Risk page's book does. On 17 Dec 2026 the USD line (CARB.L) had no trade and read +4.68%, the 98th percentile
+# ("No"), while the traded euro line rose 5.02%, beyond its 99th percentile (+4.74%) (audits r/10, r/13, r/16, r/17).
+# The price block above stays the USD line the sidebar names.
+CHECK_TICKER = commodity['ticker']
+check_name = selected_commodity
+_header_core = core
+if ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']:
+    _core_eur = common.compute_core(common.eur_line(commodity['ticker']), ctx.compare_ticker, start_date, end_date)
+    if _core_eur is not None and len(_core_eur['ref3y']['rets']) >= 250:
+        CHECK_TICKER, core = common.eur_line(commodity['ticker']), _core_eur
+        check_name = f"{ctx.carbon['short']}, euro line ({CHECK_TICKER}, EUR)"
+EUR_CHECKS = CHECK_TICKER != commodity['ticker']
 if ctx.is_carbon:
     _cn = f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}"
     if ctx.carbon['ticker'] == "CARB.L":
         # The point a reader needs in view; the full note (ETC share price, roll yield, fees, inception) is the tooltip.
         st.caption(f"Carbon benchmark: **{ctx.carbon['name']}**, an ETC that tracks ICE EUA futures. Its price is in "
-                   "USD, not €/t, so its moves include EUR/USD.", help=_cn)
+                   "USD, not €/t, so its moves include EUR/USD."
+                   + (f" The answer and the checks use its euro line (`{CHECK_TICKER}`)." if EUR_CHECKS else ""),
+                   help=_cn)
     else:
         common.fold_caption(_cn, fold=False)
 
@@ -211,21 +234,41 @@ def rank_words(chk):
     return f"the {n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')} percentile"
 
 
-def unusual_sentence(c1, c5, span):
-    """The one-line answer under the price: is the latest 1-day or 5-day change unusual for the window `span`."""
+def near_line(c, share=NEAR_SHARE):
+    """True when the latest change of a change_check result is within `share` of the threshold on its side (the 99th
+    percentile for a rise, the 1st for a fall), inside or beyond it: +5.02% against +4.74% is 6% beyond."""
+    if c is None or c['latest'] is None:
+        return False
+    thr = c['hi'] if c['latest'] >= 0 else c['lo']
+    return thr != 0 and abs(c['latest'] - thr) <= share * abs(thr)
+
+
+def unusual_sentence(c1, c5, span, subject=""):
+    """The one-line answer under the price: is the latest 1-day or 5-day change unusual for the window `span`. A
+    change within NEAR_SHARE of its threshold gets "Close to the line" instead of a flat No or Yes. `subject` opens
+    the body ("On the euro line (CARB.MI, 26.89 EUR), ")."""
     named = [(lbl, c) for lbl, c in (("1-day", c1), ("5-day", c5)) if c is not None and c['latest'] is not None]
     if not named:
         return ""
     fired = [lbl for lbl, c in named if c['fires']]
-    verdict = ("No." if not fired else "Yes, both." if len(fired) == 2 else f"Yes, the {fired[0]} change.")
+    near = [lbl for lbl, c in named if near_line(c)]
+    if fired and all(lbl in near for lbl in fired):
+        verdict = f"Close to the line: the {' and '.join(fired)} change{'s are' if len(fired) == 2 else ' is'} just beyond it."
+    elif not fired and near:
+        verdict = f"Close to the line: the {' and '.join(near)} change{'s are' if len(near) == 2 else ' is'} just inside it."
+    else:
+        verdict = ("No." if not fired else "Yes, both." if len(fired) == 2 else f"Yes, the {fired[0]} change.")
     def _at(c):
         w = rank_words(c)
         return f"is {w}" if w.startswith(("below", "above")) else f"is at {w}"
-    body = ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) {_at(c)} of {lbl} changes"
-                     for lbl, c in named) + f" over {span}."
-    bands = ", ".join(f"a {lbl} change below {c['lo']:.2f}% or above {c['hi']:+.2f}%" for lbl, c in named)
+    body = subject + ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) {_at(c)} of {lbl} changes"
+                               for lbl, c in named) + f" over {span}."
+    # The bands only for a change that fires or is close to the line: the table below gives every band, and a flat
+    # "No" does not need them (keeps the lead as short as before the sentences added on 21 Dec 2026).
+    bands = ", ".join(f"a {lbl} change below {c['lo']:.2f}% or above {c['hi']:+.2f}%" for lbl, c in named
+                      if lbl in fired or lbl in near)
     return (f"**Is this move unusual? {verdict}** {body[0].upper()}{body[1:]} Unusual here means beyond the "
-            f"{MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile: {bands}.")
+            f"{MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile" + (f": {bands}." if bands else "."))
 
 
 def garch_is_flat(g, min_alpha=0.01):
@@ -253,7 +296,8 @@ EVENTS = risk_page_events(commodity)
 _ref_days = f"{ref3y['n']} trading days" + (" with a 30-day volatility" if ref3y['rows'] > ref3y['n'] else "")
 ref3y_span = _ref_days if _ref_named else "3 years"   # the check window, in words
 _ref_span = f"the {ref3y_span} to {pd.Timestamp(ref3y['end']):%d %b %Y}"
-_hm = core.get('header_moves') or {}
+# The price header's moves; none for the euro line of carbon, whose own series is judged (EUR_CHECKS).
+_hm = {} if EUR_CHECKS else (core.get('header_moves') or {})
 _rets_ref = ref3y['rets'] * 100
 _ch1 = n_day_changes(ref3y['rets'], 1, brent_rolls)
 _ch5 = n_day_changes(ref3y['rets'], 5, brent_rolls)
@@ -266,12 +310,30 @@ _last5 = (_hm['ret_5'] if _same_day and not _hm.get('roll_5') else
           None if _same_day or not len(_ch5) or _ch5.index[-1] != ref3y['rets'].index[-1] else float(_ch5.iloc[-1]))
 chk1 = change_check(_ch1, _last1, _count_from, MOVE_LO_PCT, MOVE_HI_PCT)
 chk5 = change_check(_ch5, _last5, _count_from, MOVE_LO_PCT, MOVE_HI_PCT) if len(_ch5) >= 250 else None
-_unusual = unusual_sentence(chk1, chk5, _ref_span)
+
+
+def _vol_on(ticker, day):
+    """Yahoo's volume of `ticker` on `day` (None when unknown), from the shared download."""
+    v = common.shared_download(ticker, start_date).attrs.get("volume")
+    if v is None or pd.Timestamp(day) not in v.index or pd.isna(v.loc[pd.Timestamp(day)]):
+        return None
+    return float(v.loc[pd.Timestamp(day)])
+
+
+_subject = ""
+if EUR_CHECKS:
+    _eur_px = core['df_analysis']['Price'].dropna()
+    _eur_no_trade = _vol_on(CHECK_TICKER, _eur_px.index[-1]) == 0
+    _subject = (f"On the euro line ({CHECK_TICKER}, {float(_eur_px.iloc[-1]):.2f} EUR"
+                + (", no trade that day either" if _eur_no_trade else "") + "), ")
+_unusual = unusual_sentence(chk1, chk5, _ref_span, _subject)
 # A dated event of the Risk page's list in the 5 days judged: the only "why" the page states as fact.
 _ev5 = [(d, EVENTS[d]) for d in ref3y['rets'].index[-5:].normalize() if d in EVENTS]
 _why = f" Dated event in these 5 days, {_ev5[-1][0]:%d %b}: {_ev5[-1][1]}." if _ev5 else ""
 # The judged changes are of another day than the price block when the checks stop at the last settlement.
-_judged_day = ("" if _same_day or not _unusual else f" The checks judge the changes to {pd.Timestamp(ref3y['end']):%d %b}, "
+_judged_day = ("" if _same_day or not _unusual or (_header is not None and pd.Timestamp(_header['day'])
+                                                    == pd.Timestamp(ref3y['end']))
+               else f" The checks judge the changes to {pd.Timestamp(ref3y['end']):%d %b}, "
                "the last day the statistics use.")
 _price_lead = ""
 if _header is not None:
@@ -279,8 +341,118 @@ if _header is not None:
     # The unit and decimals of the price block (common.show_price_header).
     _u = (commodity['unit'] if _tk in common.CURVE_ROOTS or _tk in common.SETTLED_ONLY
           else "EUR" if _tk.endswith(".MI") else "USD")
+    # A USD carbon price without a trade that day says so before the answer (audits r/10, r/16, r/17).
+    _no_trade = (", no trade that day" if _tk in ("CARB.L", "CARB.MI") and _vol_on(_tk, _header['day']) == 0 else "")
     _price_lead = (f"{selected_commodity}: {_header['last']:.{common.PRICE_DECIMALS.get(_tk, 2)}f} {_u} "
-                   f"({pd.Timestamp(_header['day']):%d %b}).")
+                   f"({pd.Timestamp(_header['day']):%d %b}{_no_trade}).")
+
+
+def _pct(a, b):
+    return common.pct_change_defined(float(a), float(b))
+
+
+def base_day_sentence(price, ret5):
+    """When the base day of the 5-day change itself moved more than BASE_MOVE %, one sentence with the change from the
+    day before it (audits r/13, r/16): Brent's +6.19% to 18 Dec started from 11 Dec, a day that fell 6.00%, and was
+    -0.17% against 10 Dec. '' otherwise."""
+    p = pd.Series(price, dtype=float).dropna()
+    if ret5 is None or len(p) < 7:
+        return ""
+    b, prev, last = p.index[-6], p.index[-7], p.index[-1]
+    rb, vs = _pct(p[b], p[prev]), _pct(p[last], p[prev])
+    if rb is None or vs is None or abs(rb) <= BASE_MOVE:
+        return ""
+    moved = f"{'fell' if rb < 0 else 'rose'} {abs(rb):.2f}%"
+    if rb * ret5 < 0 and abs(vs) < abs(ret5) / 2:
+        return (f" The 5-day {'rise' if ret5 > 0 else 'fall'} starts from {b:%d %b}, a day that {moved}, so it is "
+                f"mostly {'a recovery' if ret5 > 0 else 'a give-back'}: against {prev:%d %b} the price is {vs:+.2f}%.")
+    return f" The 5-day change starts from {b:%d %b}, a day that {moved}; against {prev:%d %b} the price is {vs:+.2f}%."
+
+
+def close_on_or_before(series, day):
+    """(date, close) of the last close of `series` on or before `day`, or None."""
+    s_ = pd.Series(series, dtype=float).dropna()
+    s_ = s_[s_.index <= pd.Timestamp(day)]
+    return (s_.index[-1], float(s_.iloc[-1])) if len(s_) else None
+
+
+def same_window_change(ticker, b, last):
+    """(% change, last date used) of `ticker` over the page's 5 days, from its close on `b` to its last close on or
+    before `last`: for a curve future the front contract's own closes by the exchange rule on `last` (one contract,
+    no roll gap), otherwise its closes. None when it has no close on `b`."""
+    try:
+        hc = common.header_contract(ticker, start_date, last)
+        ser = hc['own'] if hc is not None and len(hc['own']) else common.load_close(ticker, start_date, last)
+    except Exception:
+        return None
+    a, z = close_on_or_before(ser, b), close_on_or_before(ser, last)
+    if a is None or z is None or a[0] != pd.Timestamp(b) or z[0] <= a[0]:
+        return None
+    ch = _pct(z[1], a[1])
+    return None if ch is None else (ch, z[0])
+
+
+def why_sentence(tk, price, ret5):
+    """One sentence of what moved over the same 5 days, from prices the page already loads (audits r/06, r/09, r/16,
+    r/29): TTF against Brent and carbon (did gas move with oil or on its own), diesel split into Brent and the crack
+    spread in $/barrel, Brent and WTI with the same-month Brent minus WTI spread. '' when a figure is missing."""
+    p = pd.Series(price, dtype=float).dropna()
+    if ret5 is None or len(p) < 6:
+        return ""
+    b, last = p.index[-6], p.index[-1]
+    if tk == "TTF=F":
+        bz = same_window_change("BZ=F", b, last)
+        cb = same_window_change(common.eur_line(CARBON_TICKER), b, last)
+        if bz is None:
+            return ""
+        _to = lambda x: f" to {x[1]:%d %b}" if x[1] != last else ""
+        out = f" Same 5 days: Brent {bz[0]:+.2f}%{_to(bz)}" + (
+            f", carbon ({common.eur_line(CARBON_TICKER)}) {cb[0]:+.2f}%{_to(cb)}" if cb else "")
+        if abs(ret5) >= 1:
+            _with = bz[0] * ret5 > 0 and abs(bz[0]) >= abs(ret5) / 2
+            out += f", so gas moved {'with oil' if _with else 'on its own'}"
+        return out + "."
+    if tk == "HO=F":
+        try:
+            ho, _ = common.on_rule_front(common.load_close("HO=F", start_date, last),
+                                         common.shared_download("HO=F", start_date), "HO=F")
+            bz, _ = common.on_rule_front(common.load_close("BZ=F", start_date, last),
+                                         common.shared_download("BZ=F", start_date), "BZ=F")
+        except Exception:
+            return ""
+        cr = common.crack_spread(ho, bz)
+        if b not in cr.index or last not in cr.index:
+            return ""
+        # A leg's last trading day or roll day inside the 5 days would put a contract gap into the split.
+        _win = cr.index[(cr.index > b) & (cr.index <= last)]
+        if len(common.crack_roll_days(_win)):
+            return ""
+        d_ho = (ho[last] - ho[b]) * common.GALLONS_PER_BARREL
+        return (f" In $/barrel, diesel moved {d_ho:+.2f} over these 5 days: Brent {bz[last] - bz[b]:+.2f}, the crack "
+                f"spread {cr[last] - cr[b]:+.2f} (now {cr[last]:.2f}).")
+    if tk in ("BZ=F", "CL=F"):
+        d = common.front_by_rule("BZ", last)
+        if d is None:
+            return ""
+        bs, ws = common.contract_symbol("BZ", d), common.contract_symbol("CL", d)
+        try:
+            bb, wb = common.shared_download("BZ=F", start_date), common.shared_download("CL=F", start_date)
+            sp = [float(bb.at[t, bs]) - float(wb.at[t, ws]) for t in (b, last)]
+        except Exception:
+            return ""
+        if any(pd.isna(x) for x in sp):
+            return ""
+        return f" Brent minus WTI, both {pd.Timestamp(d):%b-%y}: {sp[1]:.2f} $/barrel, against {sp[0]:.2f} on {b:%d %b}."
+    return ""
+
+
+# The series the 5-day change judged is of: the price header's (a front contract's own closes where used), or the
+# checked series itself (carbon's euro line, or when the checks stop before the header's day).
+_judged_px = (_hm['price'] if _same_day and 'price' in _hm else core['df_analysis']['Price'].dropna())
+_base = base_day_sentence(_judged_px, chk5['latest'] if chk5 is not None else None) if _unusual else ""
+# The same 5 days as judged (Brent on 21 Dec 2026: the header showed the live row, the checks the 5 days to 18 Dec).
+_why5 = (why_sentence(commodity['ticker'], _judged_px, chk5['latest'] if chk5 is not None else None)
+         if _unusual and not _past_end else "")
 # "To watch": a dated, sourced line that does not depend on the news feed (common.WATCH). For TTF, WTI and diesel it
 # also holds the one fundamental figure the page has (EU gas storage, EIA crude and distillate stocks).
 # Not shown for an end date in the past: the line is checked today, so it would sit next to older prices.
@@ -289,9 +461,10 @@ with conclusion_box:
     # One bold lead: the price, then the question and its answer ("**...: 71.69 €/MWh (18 Dec). Is this move
     # unusual? No.** The 1-day change ...").
     if _unusual:
-        st.markdown((f"**{_price_lead} {_unusual[2:]}" if _price_lead else _unusual) + _judged_day + _why)
+        st.markdown((f"**{_price_lead} {_unusual[2:]}" if _price_lead else _unusual) + _judged_day + _base + _why5
+                    + _why)
     elif _price_lead:
-        st.markdown(f"**{_price_lead}**" + _why)
+        st.markdown(f"**{_price_lead}**" + _why5 + _why)
     if _watch:
         st.markdown(_watch.replace("To watch", "**To watch**", 1).replace("$", "\\$"))
 
@@ -641,9 +814,9 @@ ref = ref3y
 _ref_end = pd.Timestamp(ref['end'])
 _count_span = f"the {len(_count_days)} trading days from {_count_from:%d %b %Y} to {_ref_end:%d %b %Y}"
 # The end date falls inside a stale run (CARB.L to 30 Jun 2021): the checks stop at the last price before it.
-_stale_after = [(a, b) for a, b in common.stale_periods(commodity['ticker'], start_date, end_date)
+_stale_after = [(a, b) for a, b in common.stale_periods(CHECK_TICKER, start_date, end_date)
                 if pd.Timestamp(a) > _asof]
-_stale_stop = (f" {commodity['ticker']} prices from {_stale_after[0][0]:%d %b %Y} are excluded as stale, so the checks "
+_stale_stop = (f" {CHECK_TICKER} prices from {_stale_after[0][0]:%d %b %Y} are excluded as stale, so the checks "
                f"stop at {_asof:%d %b %Y}." if _stale_after else "")
 st.subheader("Statistical Checks")
 # One visible sentence with the answer (and a box for each check that fires); the table, earlier large moves and
@@ -653,12 +826,16 @@ checks_detail = st.expander("All checks: table, earlier large moves, method")
 
 # The same volatility statement as the Risk page (common.vol_summary): references that do not roll with the
 # market, next to the 3-year checks below.
-_vs = common.vol_summary(core, name=selected_commodity, with_roll=True, past_end=_past_end)
+_vs = common.vol_summary(core, name=check_name, with_roll=True, past_end=_past_end)
 with checks_detail:
     st.markdown(f"**{_vs['headline']}**" + (f"  \n{_vs['headline2']}" if _vs['headline2'] else ""))
-    # The roll days the heading points to, in one line (the same line as the Risk page, common.roll_line).
-    _roll_line = common.roll_line(commodity['ticker'], core.get('rolls'))
-    if _roll_line:
+    # The roll days the heading points to, in one line (common.roll_line), shown as on the Risk page: only when the
+    # roll moves the 30-day volatility by more than one point (TTF on 18 Dec 2026 read "72% against 72%", audit r/23)
+    # or when its adjusted figure is missing. Otherwise the roll sentence is in the method note below.
+    _roll_line = common.roll_line(CHECK_TICKER, core.get('rolls'))
+    _adj_v = (core.get('rolls') or {}).get('adjusted_vol')
+    if _roll_line and (_adj_v is None or latest_vol is None
+                       or abs(float(_adj_v) - float(latest_vol)) * common.ANNUAL > 1):
         common.fold_caption(_roll_line)
 
 
@@ -793,11 +970,11 @@ def day_words(day, n=1):
 
 # Closing times: TTF and the carbon ETC close in European hours, the US futures (Brent, WTI, diesel, copper) in the
 # New York afternoon or around midday.
-_EUROPEAN_CLOSE, _NEW_YORK_CLOSE = {'TTF=F', 'CARB.L'}, {'BZ=F', 'CL=F', 'HO=F', 'HG=F'}
-_pair = {commodity['ticker'], ctx.compare_ticker}
+_EUROPEAN_CLOSE, _NEW_YORK_CLOSE = {'TTF=F', 'CARB.L', 'CARB.MI'}, {'BZ=F', 'CL=F', 'HO=F'}
+_pair = {CHECK_TICKER, ctx.compare_ticker}
 corr_close_note = (" The two series close at different times (TTF and EU Carbon ETC in European hours, Brent, WTI "
-                   "and diesel in the New York afternoon, copper around New York midday), so a move after the European close reaches the European series only "
-                   "the next day, which pushes the same-day correlation down."
+                   "and diesel in the New York afternoon), so a move after the European close reaches the European "
+                   "series only the next day, which pushes the same-day correlation down."
                    if _pair & _EUROPEAN_CLOSE and _pair & _NEW_YORK_CLOSE else "")
 
 checks = []   # one row per check for the table
@@ -922,6 +1099,17 @@ for _lbl, _n, _c in (("1-day", 1, chk1), ("5-day", 5, chk5)):
                             f"{_ref_end:%d %b %Y}. Largest {_c['beyond'][_big]:+.2f}% {_on(_big)}{day_words(_big, _n)}."
                             + ("" if _last == _big else
                                f" Last {_c['beyond'][_last]:+.2f}% {_on(_last)}{day_words(_last, _n)}."))
+# Brent: the roll rule leaves out roll days whose own change would have counted (02 Mar and 02 Nov 2026, both event
+# days: audit r/13), so the box names them and their series change, part of which is the gap between two contracts.
+if IS_BRENT and past_changes and chk1 is not None:
+    _rr = (ref3y['rets'] * 100).dropna()
+    _rr = _rr[_rr.index.isin(brent_rolls) & (_rr.index >= _count_from)]
+    _rr = _rr[(_rr < chk1['lo']) | (_rr > chk1['hi'])]
+    if len(_rr):
+        _rl = [f"{d:%d %b %Y} ({v:+.2f}%)" for d, v in _rr.items()]
+        past_changes.append("Left out as roll days, though beyond the 1-day band: "
+                            + (", ".join(_rl[:-1]) + " and " + _rl[-1] if len(_rl) > 1 else _rl[0])
+                            + ". Part of each move is the gap between two contracts.")
 if past_changes:
     anomalies.append({'level': 'ℹ️ NOTE', 'type': 'Large Changes Earlier, Not on the Latest Day',
                       'detail': " ".join(past_changes), 'past': " ".join(past_changes)})
@@ -1007,16 +1195,19 @@ _check_notes = (
     + (" " + _vs['roll'] if _vs['roll'] else "") + roll_note + corr_close_note)
 # In the checks expander: the window, the date of the latest values and what kind of price the last one is, then the
 # method, definitions and roll notes (folded into the tooltip).
-_lv = common.last_value_note(commodity['ticker'], end_date, _asof)
+_lv = common.last_value_note(CHECK_TICKER, end_date, _asof)
 _kind = ("the last value is a live price, not a settlement" if "latest price" in _lv else
          "the last value may not yet be the settlement" if "may not yet be the settlement" in _lv else
          "the last value may be an intraday London price" if "London session" in _lv else "")
 # The Risk page's GARCH (common.fit_garch on the whole selected range, as views/risk.py calls it), as a reference:
 # the two day-10 forecasts differ because the fits cover different windows (TTF on 16 Dec 2026: 84% against 71%).
-_risk_garch = common.fit_garch(returns_clean, avg_vol) if garch is not None else None
-_risk_g = (f" The Risk page's day-10 GARCH forecast is {common.fmt_vol(_risk_garch['forecast_10d'])}: it is fitted "
-           f"from {returns_clean.index[0]:%d %b %Y}, this check on the {ref3y_span} only."
-           if _risk_garch is not None else "")
+# For carbon the Risk page's single-commodity figures are of the USD line the sidebar names (_header_core).
+_risk_rets = _header_core['returns_clean'] if EUR_CHECKS else returns_clean
+_risk_garch = (None if garch is None else common.fit_garch(returns_clean, avg_vol) if not EUR_CHECKS
+               else common.fit_garch(_risk_rets, _header_core['avg_vol']))
+_risk_g = (f" The Risk page's day-10 GARCH forecast{' (USD line)' if EUR_CHECKS else ''} is "
+           f"{common.fmt_vol(_risk_garch['forecast_10d'])}: it is fitted from {_risk_rets.index[0]:%d %b %Y}, this "
+           f"check on the {ref3y_span} only." if _risk_garch is not None else "")
 with checks_detail:
     st.dataframe(check_tbl, hide_index=True, width="stretch")
     for a in anomalies:
@@ -1425,7 +1616,7 @@ levels_for_llm = "\n".join(f"- {s}" for s in level_lines + ([_change_txt] if _ch
 narrative, error = None, None
 try:
     narrative = generate_risk_narrative(
-    commodity_name=selected_commodity,
+    commodity_name=check_name,
     risk_level_str=vol_summary_for_llm,
     latest_vol_v=float(latest_vol) if latest_vol is not None else None,
     avg_vol_v=float(avg_vol),
@@ -1443,7 +1634,7 @@ try:
     prewar_ref=_vs['prewar_ai'],
     check_window_str=ref_name,
     ref_short_str=ref_short,
-    last_value_str=common.last_value_note(commodity['ticker'], end_date, _asof).strip(),
+    last_value_str=common.last_value_note(CHECK_TICKER, end_date, _asof).strip(),
     )
 except NarrativeError as e:
     error = str(e)
@@ -1756,7 +1947,7 @@ else:
 st.subheader("Export Data")
 
 export_df = df_analysis[['Price', 'Compare', 'Volatility', 'Rolling Correlation']].copy()
-export_df.columns = [selected_commodity, compare_label, '30-day volatility of daily returns (daily, %)',
+export_df.columns = [check_name, compare_label, '30-day volatility of daily returns (daily, %)',
                      '30-day rolling correlation (returns)']
 export_df.insert(3, '30-day volatility, annualised (daily x sqrt(252), %)', df_analysis['Volatility'] * common.ANNUAL)
 export_df['Daily_Return_%'] = df_analysis['Returns'] * 100

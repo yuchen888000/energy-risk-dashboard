@@ -749,7 +749,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         rolls = sorted(set(rolls) | set(brent_roll_days(price.index[-7:])))
     in_5 = [d for d in rolls if len(price) >= 6 and d > price.index[-6]]
     # The two changes as shown, for the Market page's "Is this move unusual?" line (None: not shown).
-    core['header_moves'] = dict(day=last_day, ret_1=ret_1, roll_1=last_day in rolls, roll_5=bool(in_5),
+    core['header_moves'] = dict(day=last_day, ret_1=ret_1, roll_1=last_day in rolls, roll_5=bool(in_5), price=price,
                                 ret_5=(last / float(price.iloc[-6]) - 1) * 100 if len(price) >= 6 else None)
     bits = [b for b in (early_note, _hg_note) if b]
     if _nonpos and (ret_1 is None or ret_5 is None):
@@ -803,11 +803,13 @@ def show_price_header(core, ticker, name, unit, end_date, start):
                     + (f", {_gap:+.1f}% from the price above, which is the day's "
                        + ("settlement." if ticker.endswith("=F") and futures_row_state(last_day) == 'close' else "row.")
                        if abs(_gap) >= 1 else "."))
-    # Thin trading changes how the volatility reads, so it gets its own line, which is never shortened.
+    # Thin trading gets its own line, which is never shortened. It makes no claim about the 30-day volatility:
+    # CARB.L had no trade on 17 of the 30 days to 17 Dec 2026, yet its 30-day volatility (33.1%) matched the traded
+    # euro line's (33.2%) (audits r/05, r/10, r/13).
     _zv = ((int((_vol.tail(30) == 0).sum()), len(_vol.tail(30))) if _vol is not None and len(_vol)
            else shared_download(ticker, start).attrs.get("zero_volume"))
     _zv_line = (f"⚠️ Yahoo Finance shows no trades on {_zv[0]} of the last {_zv[1]} days with a price, so a close on "
-                "those days is not a traded price and the 30-day volatility can read low."
+                "those days is not a traded price."
                 if _zv and _zv[1] and _zv[0] / _zv[1] >= 0.1 else "")
     fetched = shared_download(ticker, start).attrs.get("fetched_at")
     if fetched is not None and pd.Timestamp(end_date).date() >= berlin_today():
@@ -2108,35 +2110,44 @@ WATCH = {
     "TTF=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
               "EU gas storage was 55.7% full on 19 Dec, down from 64.5% on 30 Nov (GIE AGSI+). The EU ban on all "
               "Russian LNG imports applies from 1 Jan 2027. Faster storage draws or fewer LNG cargoes lift TTF."),
-    # IEA Oil Market Report of 11 Dec 2026 (iea.org): Gulf oil exports fell by nearly 1 mb/d to 17.8 mb/d in November,
-    # 28% below pre-war levels. IEA release schedule (iea.org, OMR product page): next report Wednesday 20 Jan 2027.
-    "BZ=F": (dt.date(2026, 12, 20), dt.date(2027, 1, 20),
-             "Gulf oil exports, which the IEA put at 17.8 mb/d in November, 28% below their pre-war level (Oil Market "
-             "Report, 11 Dec). Its next report is on 20 Jan 2027. A faster Gulf recovery adds supply and weighs on "
-             "Brent."),
+    # IEA Oil Market Report of 11 Dec 2026 (iea.org/reports/oil-market-report-december-2026, opened 21 Dec 2026):
+    # "Gulf oil exports to world markets decreased by nearly 1 mb/d to 17.8 mb/d, putting them 28% below pre-war
+    # levels." IEA release schedule (iea.org, OMR product page): next report Wednesday 20 Jan 2027 (IEA_OMR_NEXT).
+    "BZ=F": (dt.date(2026, 12, 21), dt.date(2027, 1, 20),
+             "Gulf oil exports fell by nearly 1 mb/d in November to 17.8 mb/d, 28% below their pre-war level (IEA "
+             "Oil Market Report, 11 Dec). Its next report is on 20 Jan 2027. A faster Gulf recovery adds supply and "
+             "weighs on Brent."),
     # EIA weekly series WCESTUS1 (commercial crude stocks excluding SPR): 424.555m barrels on 4 Dec, 422.481m on
-    # 11 Dec 2026, released 16 Dec, next release 23 Dec (eia.gov, read 20 Dec 2026). Five-year average of the same week
-    # in 2021 to 2025 from the same series: 427.7m, so 1.2% below. EIA schedule (eia.gov/petroleum/supply/weekly/
-    # schedule.php): Wednesdays 10:30 New York time, no change in late December.
-    "CL=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 29),
-             "EIA's weekly US crude stocks (Wednesdays, 16:30 Berlin time). Last: 422.5m barrels in the week to "
-             "11 Dec, down 2.1m and 1% below the five-year average. Draws support WTI."),
+    # 11 Dec 2026; the series page (eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=WCESTUS1&f=W, opened 21 Dec 2026)
+    # gives "Release Date: 12/16/2026, Next Release Date: 12/23/2026". Five-year average of the same week in 2021 to
+    # 2025 from the same series: 427.7m, so 1.2% below. EIA schedule (eia.gov/petroleum/supply/weekly/schedule.php,
+    # opened 21 Dec 2026): Wednesdays 10:30 New York time (16:30 Berlin), no exception in December 2026. The line ends
+    # on the day of the next release, so it never shows an older week as the latest; eia_watch_fallback follows.
+    "CL=F": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
+             "EIA's weekly US crude stocks were 422.5m barrels in the week to 11 Dec, down 2.1m and 1% below the "
+             "five-year average. Released 16 Dec; next on Wed 23 Dec, 16:30 Berlin time. Draws support WTI."),
     # EIA weekly series WDISTUS1 (distillate fuel oil stocks): 112.703m barrels on 4 Dec, 113.340m on 11 Dec 2026,
-    # released 16 Dec; five-year average of the same week in 2021 to 2025: 118.8m, so 4.6% below (eia.gov, read
-    # 20 Dec 2026). Russian ban on diesel exports by producers to 31 Jan 2027: Enerdata and The Financial Express,
-    # Oct to Nov 2026 (searched again 20 Dec 2026).
-    "HO=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 29),
-             "EIA's weekly US distillate stocks (Wednesdays). Last: 113.3m barrels in the week to 11 Dec, up 0.6m and "
-             "5% below the five-year average; lower stocks lift diesel. Russia bans diesel exports by producers to "
-             "31 Jan 2027."),
+    # release 16 Dec, next 23 Dec (series page as for WCESTUS1, opened 21 Dec 2026); five-year average of the same
+    # week in 2021 to 2025: 118.8m, so 4.6% below. Russia: gCaptain/Bloomberg, 31 Oct 2026 ("a general ban on diesel
+    # exports by producers until the end of January", exemptions for certain suppliers, about 2.15m t planned for
+    # November); Enerdata, 4 Nov 2026 (decree to 31 Jan 2027 inclusive, exemptions). Direction: S&P Global, 14 Jul
+    # 2026, European diesel margins "ballooned" after the full ban of 8 Jul and US exports "will also drive crack
+    # strength"; S&P Global, 15 Oct 2026, Russian exports' return "could bring some relief" to Europe. All opened
+    # 21 Dec 2026.
+    "HO=F": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
+             "US distillate stocks (EIA, week to 11 Dec): 113.3m barrels, up 0.6m, 5% below the five-year average. "
+             "Released 16 Dec; next Wed 23 Dec, 16:30 Berlin. Russia bans most diesel exports to "
+             "31 Jan 2027, with quotas for some suppliers. The ban lifted cracks; its end would weigh on them."),
     # EEX auction calendars (eex.com, read 20 Dec 2026): 2026 calendar of 24 Nov 2026, last EU auction 14 Dec
     # (2,845,500), EU auctions of 2,791,500 to 3,492,000 in December; 2027 ETS1 calendar of 30 Sep 2026, first EU
-    # auction Thu 7 Jan 2027 (2,215,500). 14 Dec clearing price 80.86 EUR/t: EEX auction report (power_data). Market
-    # Stability Reserve: Commission Communication C/2026/2957 (OJ), 190,494,202 allowances from 1 Sep 2026 to 31 Aug 2027.
-    "CARB.L": (dt.date(2026, 12, 20), dt.date(2027, 1, 7),
-               "EEX's EU allowance auctions stopped after 14 Dec (cleared at €80.86/t) and restart on 7 Jan 2027 at "
-               "2.2m allowances per EU auction, against 2.8m to 3.5m in December. The Market Stability Reserve "
-               "takes 190m allowances out of auctions to Aug 2027. Less supply supports EUAs."),
+    # auction Thu 7 Jan 2027 (2,215,500). 14 Dec clearing price 80.86 EUR/t: EEX auction report (power_data). ETS
+    # reform: S&P Global, 14 Dec 2026 (opened 21 Dec 2026): ministers failed to agree on 12 Dec; Parliament "already
+    # postponed its own plenary vote on the reforms to January or February"; S&P Global, 9 Dec 2026: "the vote is
+    # expected at the January or February plenary".
+    "CARB.L": (dt.date(2026, 12, 21), dt.date(2027, 1, 7),
+               "EEX's EU allowance auctions restart on 7 Jan 2027, so supply returns after a pause since 14 Dec "
+               "(cleared at €80.86/t). Each EU auction is 2.2m allowances, against 2.8m to 3.5m in December. "
+               "Parliament's vote on the ETS reform is expected in Jan or Feb 2027 (S&P Global, 14 Dec)."),
     # Proclamation of 30 Jul 2025 (govinfo DCPD-202500810): 15% on refined copper from 1 Jan 2027, 30% from 1 Jan 2028.
     # Reuters via AJOT, 10 Sep 2026: the plan had stalled. Federal Register API (federalregister.gov, 20 Dec 2026): no
     # presidential document on copper published since 1 Nov 2026 and none on public inspection. COMEX against LME:
@@ -2217,14 +2228,81 @@ def hg_header_note(hg, closes, volumes):
     return out
 
 
+# EIA's Weekly Petroleum Status Report: Wednesdays 10:30 New York time, except the weeks the schedule lists
+# (eia.gov/petroleum/supply/weekly/schedule.php, opened 21 Dec 2026): data week ending (a Friday) -> release day and
+# New York time. No exception is listed for December 2026. Add the next year's exceptions when EIA publishes them.
+EIA_WPSR_EXCEPTIONS = {
+    dt.date(2027, 1, 15): (dt.date(2027, 1, 21), 12, 0),    # Martin Luther King Jr. Day
+    dt.date(2027, 2, 12): (dt.date(2027, 2, 18), 12, 0),    # Presidents' Day
+    dt.date(2027, 5, 28): (dt.date(2027, 6, 3), 12, 0),     # Memorial Day
+    dt.date(2027, 7, 2): (dt.date(2027, 7, 8), 12, 0),      # Independence Day
+    dt.date(2027, 9, 3): (dt.date(2027, 9, 9), 12, 0),      # Labor Day
+    dt.date(2027, 10, 8): (dt.date(2027, 10, 14), 12, 0),   # Columbus Day
+    dt.date(2028, 1, 14): (dt.date(2028, 1, 20), 12, 0),    # Martin Luther King Jr. Day
+}
+# IEA Oil Market Report: the next issue after 11 Dec 2026 (IEA OMR product page and its events page, read 20 Dec 2026).
+IEA_OMR_NEXT = dt.date(2027, 1, 20)
+
+
+def eia_next_release(now=None):
+    """The next EIA Weekly Petroleum Status Report as a Berlin datetime: the first release at or after `now` (a Berlin
+    datetime; a plain date means the start of that day, so a release later that day counts as next). Wednesdays
+    10:30 New York time, or the schedule's exception (EIA_WPSR_EXCEPTIONS); New York and Berlin change clocks on
+    different days, so the Berlin time is converted for each date (16:30, 15:30 in late March and early November)."""
+    ny, berlin = ZoneInfo("America/New_York"), ZoneInfo("Europe/Berlin")
+    if now is None:
+        now = pd.Timestamp.now(tz=berlin).to_pydatetime()
+    elif not isinstance(now, dt.datetime):
+        now = dt.datetime(now.year, now.month, now.day, tzinfo=berlin)
+    d = now.date() - dt.timedelta(days=14)
+    friday = d + dt.timedelta(days=(4 - d.weekday()) % 7)
+    for _ in range(60):
+        day, hh, mm = EIA_WPSR_EXCEPTIONS.get(friday, (friday + dt.timedelta(days=5), 10, 30))
+        t = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=ny).astimezone(berlin)
+        if t >= now:
+            return t
+        friday += dt.timedelta(days=7)
+    return None
+
+
+def watch_fallback(ticker, now=None):
+    """A "to watch" line that cannot go stale, computed from a publication calendar, for when the dated line in WATCH
+    is past its last day (audit r/32: from 30 Dec diesel and WTI, from 1 Jan TTF, had nothing to watch). '' when
+    there is none. `now` as eia_next_release."""
+    today = (now.date() if isinstance(now, dt.datetime) else now) or berlin_today()
+    if ticker in ("CL=F", "HO=F"):
+        t = eia_next_release(now)
+        if t is None:
+            return ""
+        what, so = (("crude", "Draws support WTI.") if ticker == "CL=F" else ("distillate", "Lower stocks lift diesel."))
+        return (f"EIA's weekly US {what} stocks; the next report is out on {t:%a %d %b %Y} at {t:%H:%M} Berlin "
+                f"time. {so}")
+    if ticker == "TTF=F":
+        return ("EU gas storage, which GIE AGSI+ publishes for each gas day (agsi.gie.eu). Faster storage draws "
+                "lift TTF.")
+    if ticker == "BZ=F":
+        return ("Gulf oil exports in the IEA's monthly Oil Market Report"
+                + (f", next out on {IEA_OMR_NEXT:%d %b %Y}" if today <= IEA_OMR_NEXT else "") + " (iea.org). A "
+                "faster Gulf recovery adds supply and weighs on Brent.")
+    if ticker == "CARB.L":
+        import power_data   # no import cycle: power_data does not import common
+        for last, first in power_data.EEX_YEAR_END_PAUSE.values():
+            if last < today <= first:
+                return (f"EEX's EU allowance auctions, paused since {last:%d %b}, resume on {first:%a %d %b %Y}, "
+                        "so supply returns.")
+        return "The results of EEX's EU allowance auctions, which EEX publishes after each auction (eex.com)."
+    return ""
+
+
 def watch_line(ticker, today=None):
-    """'To watch (checked <date>): ...' for `ticker`, or '' when there is none or it is past its last day (today in
-    Berlin by default)."""
+    """'To watch (checked <date>): ...' for `ticker` (today in Berlin by default). After the dated line's last day, the
+    computed line of watch_fallback ('To watch: ...'), or '' when there is none."""
     if ticker not in WATCH:
         return ""
     checked, last_day, text = WATCH[ticker]
     if (today or berlin_today()) > last_day:
-        return ""
+        fb = watch_fallback(ticker, today)
+        return f"To watch: {fb}" if fb else ""
     return f"To watch (checked {checked:%d %b %Y}): {text}"
 
 
