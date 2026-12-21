@@ -426,9 +426,11 @@ def test_text_has_no_forecast_words_dashes_or_semicolons():
 def test_summary_lines_above_and_below():
     worst = dict(name="Y", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     below = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
-    assert "below it by €1.74m" in below[1] and "-€5.76m" in below[0] and "placeholder" not in below[1]
+    assert below == ["Worst 10-day scenario: Y (single factor), book P&L -€5.76m, 77% of the 10-day loss limit "
+                     "(€7.5m)."]
     above = common.summary_lines(dict(worst, pnl=-9e6), 2, 7.5e6, True, None, [], 0, None)
-    assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[2]
+    assert above[0].endswith("120% of the 10-day loss limit (€7.5m, example values), above it by €1.50m.")
+    assert "2 historical scenarios are left out" in above[1]
 
 
 def test_summary_says_when_the_loss_is_out_of_reach():
@@ -588,8 +590,8 @@ def test_summary_compares_the_10_day_loss_with_the_10_day_limit_only():
     # A 10-day loss is not set against the 1-day VaR limit (2026-12 audits r/15, r/31, r/36).
     worst = dict(name="Y", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     lines = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
-    assert lines[0] == "Worst 10-day scenario: Y (single factor), book P&L -€5.76m."
-    assert "VaR 95% limit" not in " ".join(lines) and "below it by €1.74m" in lines[1]
+    assert lines[0] == "Worst 10-day scenario: Y (single factor), book P&L -€5.76m, 77% of the 10-day loss limit (€7.5m)."
+    assert "VaR 95% limit" not in " ".join(lines)
     src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
     assert "x VaR 95% limit (1-day)" not in src
 
@@ -785,7 +787,9 @@ def test_reverse_stress_text_on_the_page():
     src = open(os.path.join(os.path.dirname(__file__), "..", "views", "risk.py"), encoding="utf-8").read()
     assert "no larger than ones already in the data" not in src
     assert "most plausible 10-day move" not in src
-    assert "common.reverse_unreachable(" in src and "common.distance_contradicts(" in src
+    # The distance is no longer hidden when it reads against the leg's own worst move: the expander counts the
+    # joint moves farther than it and says whether any lost the limit (2026-12 audit r/01 B4).
+    assert "common.reverse_unreachable(" in src and "common.joint_moves_beyond(" in src
     assert "too few days in the stress period for" in src
     # The reverse stress sentence is written once, in the summary (2026-12 audits r/20, r/27).
     assert "beyond_history_sentence" not in src
@@ -837,10 +841,17 @@ def test_replayed_window_is_not_set_against_the_10_day_limit():
     worst = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     rp = dict(name="Fall from the August 2022 peak", pnl=-6.01e6, days=31)
     lines = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None, replay=rp)
-    assert lines[0] == "Worst 10-day scenario: TTF Natural Gas fall (single factor), book P&L -€5.76m."
-    assert "below it by €1.74m" in lines[1]
-    assert lines[2] == ("Worst replayed window: Fall from the August 2022 peak, book P&L -€6.01m over 31 trading "
+    assert lines[0] == ("Worst 10-day scenario: TTF Natural Gas fall (single factor), book P&L -€5.76m, 77% of the "
+                        "10-day loss limit (€7.5m, example values).")
+    assert lines[1] == ("Worst replayed window: Fall from the August 2022 peak, book P&L -€6.01m over 31 TTF trading "
                         "days. It is not compared with the 10-day loss limit, which is for 10 days.")
+    # A window the rule's 30-day cap ends says so (2026-12 audit r/02 B1).
+    capped = common.summary_lines(None, 0, 7.5e6, True, None, [], 0, None,
+                                  replay=dict(rp, days=30, cap=dict(low_day=pd.Timestamp("2022-10-24"), pnl=-7.5e6)))
+    assert "over 30 TTF trading days, where the window rule's 30-day cap ends it, not TTF's low." in capped[0]
+    # A proxy carbon fund: no line sets a loss against the 10-day loss limit (2026-12 audit r/10 B1).
+    px = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None, proxy="Proxy line.")
+    assert px[0] == "Proxy line." and "%" not in px[1] and "loss limit" not in px[1]
     # A historical window passed as the worst scenario is moved to the replay line: no limit comparison.
     hist = dict(name="X", type="historical", horizon="31 trading days", pnl=-9e6, days=31)
     lines = common.summary_lines(hist, 0, 7.5e6, True, None, [], 0, None)
@@ -935,7 +946,7 @@ def test_joint_scenario_uses_one_real_window():
     worst = min(({"name": r["name"], "type": r["type"], "horizon": "10 days", "pnl": r["pnl"], "days": 10}
                  for r in rows if r["pnl"] is not None), key=lambda r: r["pnl"])
     lines = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None)
-    assert worst["name"] == "TTF Natural Gas fall" and "example values" in lines[1]
+    assert worst["name"] == "TTF Natural Gas fall" and "example values" in lines[0]
 
 
 def test_worst_joint_window_needs_both_moves_together():

@@ -113,7 +113,9 @@ def test_reverse_pick_prefers_the_move_nearer_the_data():
 
 def test_book_on_a_page_whose_commodity_is_not_held():
     assert 'st.session_state.get("book_gas", _GAS_DEFAULT) == 0' in SRC
-    assert '"not held in it (position 0)."' in SRC and "position in the book:**" in SRC
+    assert '"not held in it (position 0)."' in SRC
+    # The line on this page's position was cut (2026-12 audit r/09 cut 3): the P&L caption gives each position.
+    assert "position in the book:**" not in SRC
 
 
 def test_to_watch_hidden_for_a_past_end_date():
@@ -121,7 +123,9 @@ def test_to_watch_hidden_for_a_past_end_date():
 
 
 def test_stress_period_comes_before_its_first_use():
-    assert SRC.index('st.subheader("Stress Period")') < SRC.index("# ── Diversification check")
+    # The stress period is found before its first use; Diversification has its own heading before it (r/09 B4).
+    assert SRC.index("_sp = (common.stress_period(") < SRC.index("# ── Diversification check")
+    assert SRC.index('st.subheader("Diversification")') < SRC.index('st.subheader("Stress Period")')
     assert SRC.index('st.subheader("Stress Period")') < SRC.index('st.subheader("Hypothetical Scenarios')
 
 

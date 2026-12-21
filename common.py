@@ -3484,6 +3484,133 @@ def book_sizes(gas_eur, gas_price, eua_price, carbon_short, ef=None):
                 tonnes=float(tonnes))
 
 
+# ─── The plant and its hedge: one definition for the Power page's gas purchase and the Risk page's book (2026-12
+# audits r/06 B1, r/09 B3). The flexible plant (400 MW, 50% efficiency HHV) has sold power forward for the delivery
+# month of the front TTF contract (the next one when the front stops trading within PLANT_WAIT_DAYS NYMEX business
+# days). It burns gas only in the periods priced above its cost, so the month's gas is its average run hours of the
+# last PLANT_RUN_DAYS delivery business days, on every business day of that month, divided by the efficiency. The
+# carbon for that gas is MWh x GAS_EF tonnes. ───
+PLANT_NOUN = "flexible plant"
+PLANT_NAME = f"the {PLANT_NOUN}"
+PLANT_MW = 400
+PLANT_EFF = 0.50          # higher heating value basis, as TTF is quoted (views/power.py EFFICIENCY)
+PLANT_RUN_DAYS = 30       # delivery business days behind the plant's average run hours
+PLANT_WAIT_DAYS = 5       # the Power page's wait before buying, in NYMEX business days
+# Example limits of the book, one rule tied to its size: the VaR 95% limit (1-day) is 10% of the book's gross
+# notional at the plant's volume, rounded to €0.1m, and the 10-day loss limit five times that (the ratio of the
+# earlier €1.5m and €7.5m). Set before the figures, not to reach a verdict.
+BOOK_VAR_LIMIT_SHARE = 0.10
+BOOK_LOSS_LIMIT_MULTIPLE = 5
+
+
+def plant_delivery_month(ttf_last_date, end_date, wait_days=PLANT_WAIT_DAYS):
+    """Delivery month (dt.date, first day) of the plant's power sale and gas purchase: the front TTF contract by the
+    exchange rule on `ttf_last_date`, or, when it stops trading before the wait day (`wait_days` NYMEX business days
+    after the decision day, the end date or the last TTF day if later), the next contract still trading then."""
+    decide = max(pd.Timestamp(np.busday_offset(pd.Timestamp(end_date).date(), 0, roll="backward",
+                                               busdaycal=NYMEX_BDAYS)), pd.Timestamp(ttf_last_date).normalize())
+    wait_day = nymex_days_after(decide, wait_days)
+    front = front_by_rule("TTF", ttf_last_date)
+    if front is None or not contract_expired("TTF", front, wait_day):
+        return front
+    nxt = pd.Timestamp(front) + pd.DateOffset(months=1)
+    while contract_expired("TTF", nxt, wait_day):
+        nxt += pd.DateOffset(months=1)
+    return nxt.date()
+
+
+def plant_volume(run_h, delivery_month):
+    """The plant's gas for `delivery_month`: PLANT_MW x `run_h` hours a day x the month's business days (Monday to
+    Friday) / PLANT_EFF, in MWh, and its carbon, MWh x GAS_EF tonnes. dict(mwh, tonnes, run_h, n_bdays,
+    delivery_month), or None without run hours."""
+    if run_h is None or pd.isna(run_h) or delivery_month is None:
+        return None
+    first = np.datetime64(pd.Timestamp(delivery_month).date())
+    n_days = pd.Timestamp(delivery_month).days_in_month
+    n_bdays = int(np.is_busday(np.arange(first, first + np.timedelta64(n_days, "D"))).sum())
+    mwh = PLANT_MW * float(run_h) * n_bdays / PLANT_EFF
+    return dict(mwh=mwh, tonnes=mwh * GAS_EF, run_h=float(run_h), n_bdays=n_bdays,
+                delivery_month=pd.Timestamp(delivery_month).date())
+
+
+def plant_hedge(end_date, today=None):
+    """plant_volume for the plant on `end_date`, from the same data the Power page uses: German day-ahead prices
+    (to tomorrow when the end date is today, as the Power page), TTF=F and the EEX EUA auctions, through
+    power_data.plant_days. dict as plant_volume plus `last_day` (the last delivery day used), or dict(error=...)."""
+    import power_data   # power_data does not import common, so this is not circular
+    today = today or berlin_today()
+    end = min(pd.Timestamp(end_date).date(), today)
+    power_end = end + dt.timedelta(days=1) if end >= today else end
+    start = end - dt.timedelta(days=90)
+    prices, _, p_err = power_data.load_power(start, power_end)
+    if prices.empty:
+        return dict(error="German power prices could not be loaded" + (f" ({'; '.join(p_err)})" if p_err else ""))
+    ttf = load_close("TTF=F", start - dt.timedelta(days=10), end).dropna()
+    eua, e_err = power_data.load_eua_auctions(start - dt.timedelta(days=30), end)
+    if ttf.empty or eua.empty:
+        return dict(error="TTF has no prices" if ttf.empty else
+                    "EEX gave no auction prices" + (f" ({'; '.join(e_err)})" if e_err else ""))
+    df, _ = power_data.plant_days(prices, ttf, eua, PLANT_EFF, GAS_EF)
+    if len(df) < PLANT_RUN_DAYS:
+        return dict(error=f"fewer than {PLANT_RUN_DAYS} delivery days with power, TTF and EUA prices")
+    out = plant_volume(df["Run hours"].tail(PLANT_RUN_DAYS).mean(), plant_delivery_month(ttf.index[-1], end))
+    if out is None:
+        return dict(error="no delivery month for TTF")
+    out["last_day"] = df.index[-1]
+    return out
+
+
+def front_month_note(delivery, day, later_months=4, lookback=120):
+    """One clause on the contract behind the book's gas (2026-12 audit r/01 B3): the book prices it on the front-month
+    series TTF=F; how a later month moved against it on the same days (the contract `later_months` after
+    `delivery`, last `lookback` days on which both have a return, from the shared download). The direction words come
+    from that comparison; with too few days no comparison is given."""
+    if delivery is None:
+        return ""
+    delivery = pd.Timestamp(delivery)
+    front = front_by_rule("TTF", day)
+    later = (delivery + pd.DateOffset(months=later_months)).date()
+    sym = contract_symbol("TTF", later)
+    batch = shared_download("TTF=F", pd.Timestamp(day) - pd.Timedelta(days=400))
+    cmp, less = "", None
+    if sym in batch and "TTF=F" in batch:
+        cols = {}
+        for c in ("TTF=F", sym):
+            x = batch[c].dropna()
+            x = x[x.index <= pd.Timestamp(day)]
+            cols[c] = simple_returns(x.mask(_stale_mask(x)))
+        b = pd.DataFrame(cols).dropna().tail(lookback)
+        if len(b) >= lookback:
+            v_f, v_l = (b[c].std() * ANNUAL * 100 for c in ("TTF=F", sym))
+            less = v_l < v_f
+            cmp = f" ({later:%b-%y} {v_l:.0f}% annualised, TTF=F {v_f:.0f}%, last {len(b)} common days)"
+    if front is not None and pd.Timestamp(front) == delivery:
+        return (f"{delivery:%B %Y} is the front month now, priced by TTF=F."
+                + (f" Later months move {'less' if less else 'more'}{cmp}." if less is not None else "") + " ")
+    return (f"The gas is for {delivery:%B %Y}, but the book prices it on the front-month series TTF=F"
+            + (f", which moves {'more' if less else 'less'} than a later month{cmp}, so the figures are on the "
+               f"{'high' if less else 'low'} side" if less is not None else "") + ". ")
+
+
+def book_limits(gross_eur):
+    """The book's example limits from its gross notional (BOOK_VAR_LIMIT_SHARE, BOOK_LOSS_LIMIT_MULTIPLE): (VaR 95%
+    limit, 10-day loss limit) in €m, the first rounded to €0.1m (at least 0.1)."""
+    var_m = max(0.1, round(BOOK_VAR_LIMIT_SHARE * gross_eur / 1e6, 1))
+    return var_m, round(BOOK_LOSS_LIMIT_MULTIPLE * var_m, 1)
+
+
+def pair_corr_last(pairs, n=VOL_DAYS):
+    """The one window for the 30-day correlation of the book's two positions wherever the pair is shown (TTF Natural
+    Gas and EU Carbon ETC, 2026-12 audits r/02 B2, r/03 B2, r/08 B6): the last `n` common trading days, ending on the
+    last day both have a price. `pairs` holds the two series' daily returns, each on its own trading days, on the
+    days both have one. dict(value, first, last, n) or None with fewer than `n` such days."""
+    p = pd.DataFrame(pairs).dropna()
+    if len(p) < n:
+        return None
+    w = p.tail(n)
+    return dict(value=float(w.iloc[:, 0].corr(w.iloc[:, 1])), first=w.index[0], last=w.index[-1], n=n)
+
+
 def one_per_day(s):
     """`s` with one row per date, the last: Yahoo can repeat its last row, and a repeated date stops every reindex
     where the book combines series ("cannot reindex on an axis with duplicate labels", 2026-12 audit r/33). The
@@ -3901,6 +4028,31 @@ def replay_fixed(closes, kinds, fx, positions, first, last, min_cover=0.7, max_b
     return out
 
 
+def replay_cap(closes, kinds, fx, positions, first, last, rule_close, days=SCENARIO_DAYS, extra=SCENARIO_DAYS):
+    """For a window that ends by the scenario rule (scenario_end on `rule_close`), whether the rule's cap ends it:
+    its last day is the `days`-th close of `rule_close` from `first`, so the fall may not be over (2026-12 audit r/02
+    B1: TTF kept falling after 10 Oct 2022). Returns None when the cap does not bind, else dict(low_day, pnl): the day
+    within the next `extra` closes of `rule_close` on which the book, held on, would have lost most (replay_fixed
+    to that day), or low_day None when no such day has a book P&L."""
+    s = rule_close.dropna()
+    s = s[s.index >= pd.Timestamp(first)]
+    if len(s) < days or s.index[days - 1] != pd.Timestamp(last):
+        return None
+    best = None
+    for d in s.index[days:days + extra]:
+        r = replay_fixed(closes, kinds, fx, positions, first, d)
+        if "book" in r and (best is None or r["book"] < best[1]):
+            best = (d, r["book"])
+    return dict(low_day=best[0] if best else None, pnl=best[1] if best else None)
+
+
+def rule_days(rule_close, first, last):
+    """Trading days of a replay window on the calendar of its rule (`rule_close`, TTF for the book): the days the
+    window rule counts, from `first` to `last` inclusive."""
+    s = rule_close.dropna()
+    return int(((s.index >= pd.Timestamp(first)) & (s.index <= pd.Timestamp(last))).sum())
+
+
 def conditional_moves(cov, names, core):
     """Moves of the other factors given the core factors' moves: E[r_o | r_c = s_c] = S_oc S_cc^-1 s_c (zero
     mean). `cov` over `names` (any horizon: the ratio does not depend on it), `core` maps name to move."""
@@ -4141,6 +4293,37 @@ def joint_ten_day(rets, days=TEN_DAYS, max_span=TEN_DAY_SPAN):
     return sums[ok]
 
 
+def joint_moves_beyond(rets, closes, positions, cov, d, loss_limit, days=TEN_DAYS, max_span=TEN_DAY_SPAN):
+    """The joint 10-day moves in the data (joint_ten_day on `rets`) whose Mahalanobis distance under `cov` is larger
+    than `d`, the reverse stress move's: how many, and how many of them lose `loss_limit` or more with fixed
+    quantities (positions x price change from the close before the first day to the last day, `closes` in euros).
+    dict(n_far, n_total, n_over, worst) with `worst` the largest such loss (0 when none loses)."""
+    names = list(positions)
+    sub = rets[names].dropna()
+    if len(sub) <= days:
+        return dict(n_far=0, n_total=0, n_over=0, worst=0.0)
+    sums = sub.rolling(days).sum().iloc[days:]
+    starts = sub.index[:-days]
+    ok = np.asarray((sums.index - starts).days <= max_span)
+    sums, starts = sums[ok], starts[ok]
+    dist = mahalanobis(sums.values, cov)
+    far = dist > d
+    losses = []
+    for s0, s1 in zip(starts[far], sums.index[far]):
+        pnl = 0.0
+        for k in names:
+            c = closes[k]
+            p0, p1 = c.get(s0), c.get(s1)
+            if p0 is None or p1 is None or pd.isna(p0) or pd.isna(p1) or p0 <= 0:
+                pnl = np.nan
+                break
+            pnl += positions[k] * (p1 / p0 - 1)
+        losses.append(-pnl)
+    losses = np.array([x for x in losses if not pd.isna(x)])
+    return dict(n_far=int(far.sum()), n_total=len(dist), n_over=int((losses >= loss_limit).sum()),
+                worst=float(max(losses.max(), 0.0)) if len(losses) else 0.0)
+
+
 def mahalanobis(moves, cov):
     """Distance sqrt(r' S^-1 r) of each row of `moves`."""
     m = np.asarray(moves, float)
@@ -4350,12 +4533,14 @@ def distance_contradicts(names, rev, summ):
 
 
 def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, dmax_end, summ=None, prices=None,
-                  replay=None):
+                  replay=None, proxy=None):
     """The lines of the stress-test summary. `worst` is the worst 10-day scenario, dict(name, type, horizon, pnl,
-    days), or None; `replay` the worst replayed historical window, dict(name, pnl, days), or None. `n_left_out`
-    the historical scenarios left out, as a list of their names (named on the page) or a count, `rev` is
-    reverse_stress's dict for `names` or None, `summ` the ten_day_summary of each instrument (for beyond_history),
-    `prices` the last price of each position (for the price levels of the reverse stress test).
+    days), or None; `replay` the worst replayed historical window, dict(name, pnl, days, cap), or None (`cap`:
+    replay_cap's dict when the window rule's cap ends it). `n_left_out` the historical scenarios left out, as a list of
+    their names (named on the page) or a count, `rev` is reverse_stress's dict for `names` or None, `summ` the
+    ten_day_summary of each instrument (for beyond_history), `prices` the last price of each position (for the price
+    levels of the reverse stress test). `proxy`: the text saying a position is priced by a proxy fund that the
+    stress tests leave out; then no line sets a loss against the 10-day loss limit (2026-12 audit r/10 B1).
 
     Only a 10-day loss is compared with the 10-day loss limit (not with the 1-day VaR limit, 2026-12 audits r/15,
     r/31, r/36): a replayed window of another length is given as its own loss over its own days, with no share of
@@ -4364,35 +4549,40 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, 
     together."""
     if worst is not None and (worst.get("type") == "historical" or worst.get("days", TEN_DAYS) != TEN_DAYS):
         replay, worst = replay or worst, None
-    lines = []
+    lines = [proxy] if proxy else []
     left = list(n_left_out) if isinstance(n_left_out, (list, tuple)) else None
     n_left = len(left) if left is not None else n_left_out
     left_txt = (f" {n_left} historical scenario{'s are' if n_left != 1 else ' is'} left out because a held position "
                 "has no data in the window" + (f": {', '.join(left)}" if left else "") + ".") if n_left else ""
     if worst is not None:
-        lines.append(f"Worst 10-day scenario: {worst['name']} ({worst['type']}), book P&L {eur_m(worst['pnl'])}.")
         gap = -worst["pnl"] - loss_limit
-        lines.append(f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m"
-                     + (", example values" if placeholder else "")
-                     + f"), that loss, with fixed quantities, is {'above' if gap > 0 else 'below'} it by "
-                       f"€{abs(gap) / 1e6:,.2f}m.")
+        lines.append(f"Worst 10-day scenario: {worst['name']} ({worst['type']}), book P&L {eur_m(worst['pnl'])}"
+                     + ("." if proxy else
+                        f", {max(-worst['pnl'], 0) / loss_limit:.0%} of the 10-day loss limit (€{loss_limit / 1e6:,.1f}m"
+                        + (", example values" if placeholder else "") + ")"
+                        + (f", above it by €{gap / 1e6:,.2f}m." if gap > 0 else ".")))
     if replay is not None:
+        cap = replay.get("cap")
         lines.append(f"Worst replayed window: {replay['name']}, book P&L {eur_m(replay['pnl'])} over "
-                     f"{replay['days']} trading days. It is not compared with the 10-day loss limit, which is for "
-                     "10 days." + left_txt)
+                     f"{replay['days']} TTF trading days"
+                     + (f", where the window rule's {SCENARIO_DAYS}-day cap ends it, not TTF's low" if cap else "")
+                     + ". It is not compared with the 10-day loss limit, which is for 10 days." + left_txt)
     elif left_txt:
         lines.append(left_txt.strip())
     if rev is not None:
         lines.append(reverse_sentence(names, rev, prices, summ))
-        if worst is not None and not reverse_unreachable(names, rev) and summ:
-            over = bool(beyond_history(names, rev["r"], summ))
+        if worst is not None and not proxy and not reverse_unreachable(names, rev) and summ:
+            over = beyond_history(names, rev["r"], summ)
             above = -worst["pnl"] > loss_limit
+            what = (" and ".join(f"a {k} {'fall' if r < 0 else 'rise'}" for k, r, _, _ in over)
+                    + f" larger than any 10-day {'fall' if over and over[0][1] < 0 else 'move'} in the data"
+                    if over else "")
             lines.append(
                 ("So the 10-day loss limit is reached only with the scenario's combination of moves. Along the "
-                 "positions' usual co-movement it takes a move larger than any in the data." if above and over else
+                 f"positions' usual co-movement it takes {what}." if above and over else
                  "Both agree: moves of a size the data has seen can reach the 10-day loss limit." if above else
-                 "Both agree: no 10-day scenario reaches the 10-day loss limit, and the reverse test needs a move "
-                 "larger than any in the data." if over else
+                 f"Both agree: no 10-day scenario reaches the 10-day loss limit, and the reverse test needs {what}."
+                 if over else
                  "The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it with moves "
                  "the data has seen, combined in a way no scenario covers."))
     return lines

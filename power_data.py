@@ -11,7 +11,8 @@
 
 Energy-Charts rate-limits (HTTP 429), so power requests are spaced out and retried
 with backoff. Completed past years never change and are cached for 30 days; only
-the current year is refetched every hour. EEX fetches are cached for an hour.
+the current year is refetched every hour. EEX fetches are cached for an hour. A failed
+year is not requested again for RETRY_AFTER seconds.
 Loaders return what they could get plus a list of problems, so the page can warn
 instead of failing.
 """
@@ -218,9 +219,17 @@ def _fetch_current_year(year, bzn, version):
 
 
 def fetch_power_year(year, bzn="DE-LU"):
-    """One year of day-ahead prices: long cache for completed years, hourly for the current one."""
+    """One year of day-ahead prices: long cache for completed years, hourly for the current one. A failure is
+    raised again without a request for RETRY_AFTER seconds."""
+    e = _recent_failure(("power", year, bzn))
+    if e is not None:
+        raise e
     this_year = pd.Timestamp.now(tz="Europe/Berlin").year
-    return (_fetch_past_year if year < this_year else _fetch_current_year)(year, bzn, _CACHE_VERSION)
+    try:
+        return (_fetch_past_year if year < this_year else _fetch_current_year)(year, bzn, _CACHE_VERSION)
+    except Exception as e:
+        _failed[("power", year, bzn)] = (time.time(), e)
+        raise
 
 
 def load_power(start, end, today=None):
@@ -314,20 +323,47 @@ def flexible_run(prices, cost_per_day):
     return out
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+# A source that failed is left alone for RETRY_AFTER seconds, so a hanging EEX or Energy-Charts cannot hold every
+# rerun of a page (the Risk page now fetches both to size its book; 2026-12 audit r/10 C4). st.cache_data does not
+# keep errors, so the failure is remembered here, as watch_data does.
+RETRY_AFTER = 300
+_failed = {}   # (source, year) -> (time of the failure, the exception)
+
+
+def _recent_failure(key):
+    f = _failed.get(key)
+    return f[1] if f is not None and time.time() - f[0] < RETRY_AFTER else None
+
+
 def fetch_eex_year(year):
-    """EUA primary-auction clearing prices (€/tCO2) for one year, one value per auction day."""
+    """EUA primary-auction clearing prices (€/tCO2) for one year, one value per auction day. A failure is raised
+    again without a request for RETRY_AFTER seconds."""
+    e = _recent_failure(("eex", year))
+    if e is not None:
+        raise e
+    try:
+        return _fetch_eex_year(year)
+    except Exception as e:
+        _failed[("eex", year)] = (time.time(), e)
+        raise
+
+
+EEX_TIMEOUT = (10, 30)   # seconds to connect, then to read: the file is under 1 MB
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _fetch_eex_year(year):
     # EEX sometimes drops the connection mid-download (3 Dec 2026, the 2023 file: "Connection reset by peer"):
-    # two more tries before the page reports the year as missing.
-    for _try in range(3):
+    # one more try before the page reports the year as missing.
+    for _try in range(2):
         try:
-            r = requests.get(EEX_URL.format(year=year), headers=_HEADERS, timeout=60)
+            r = requests.get(EEX_URL.format(year=year), headers=_HEADERS, timeout=EEX_TIMEOUT)
             r.raise_for_status()
             break
         except (requests.ConnectionError, requests.Timeout):
-            if _try == 2:
+            if _try == 1:
                 raise
-            time.sleep(2 * (_try + 1))
+            time.sleep(2)
     raw = pd.read_excel(io.BytesIO(r.content), header=None, engine="openpyxl")
 
     # The report opens with title rows; the header row has a "Date" cell and an "Auction Price" cell.
@@ -431,6 +467,67 @@ def year_end_pause(auctions, last):
     if pause and pd.Timestamp(pause[0]) == last:
         return last, pd.Timestamp(pause[1])
     return None
+
+
+# ─── The plant's delivery days: prices, costs and the flexible plant's run (the Power page's frame and the volume of
+# the plant's hedge, common.plant_hedge, both come from here) ───
+TTF_MAX_AGE = 5    # calendar days: a TTF settlement older than this is not used
+EUA_MAX_AGE = 14   # calendar days: an auction price is carried forward at most two weeks
+
+
+def last_before(series, days, max_age_days):
+    """For each day, the last value of `series` dated strictly before it, and that value's date.
+
+    Values older than `max_age_days` calendar days are not used (left missing)."""
+    s = series.dropna().sort_index()
+    pos = s.index.searchsorted(days, side="left") - 1
+    ok = pos >= 0
+    vals = pd.Series(float("nan"), index=days)
+    dates = pd.Series(pd.NaT, index=days, dtype="datetime64[ns]")
+    vals[ok] = s.values[pos[ok]]
+    dates[ok] = s.index[pos[ok]]
+    too_old = (days.to_series() - dates) > pd.Timedelta(days=max_age_days)
+    return vals.mask(too_old), dates.mask(too_old)
+
+
+def eua_for(eua, days, max_age=EUA_MAX_AGE):
+    """For each delivery day, the last EUA auction before it and its date: at most two weeks old, except over EEX's
+    year-end pause, when the last December auction is carried to the first one in January (year_end_pause).
+    With the two-week rule alone, delivery days from 29 Dec to 7 Jan had no carbon price, so the page left them out
+    and its headline stopped at 28 Dec (audit r/13 #1, r/14 #9, r/30 #5)."""
+    vals, dates = last_before(eua, days, 366)
+    pause_end = pd.Series(pd.NaT, index=days, dtype="datetime64[ns]")
+    for d in dates[dates.dt.month == 12].unique():
+        yp = year_end_pause(eua, d)
+        if yp:
+            pause_end[dates == d] = yp[1]
+    on_days = days.to_series()
+    ok = ((on_days - dates) <= pd.Timedelta(days=max_age)) | (on_days <= pause_end)
+    return vals.where(ok), dates.where(ok)
+
+
+def plant_days(prices, ttf, eua, efficiency, ef, ttf_max_age=TTF_MAX_AGE, eua_max_age=EUA_MAX_AGE):
+    """Per delivery business day with power, TTF and EUA prices: the peak and baseload price, TTF and EUA matched to
+    the day (and their dates), the fuel and carbon cost per MWh of power at `efficiency` (`ef` tCO2 per MWh of
+    gas), and the flexible plant's run (flexible_run: hours above cost, spread in them, starts). Returns (frame,
+    cost per day); an empty frame when no day has all three prices."""
+    daily = daily_base_peak(prices)
+    days = daily.index[daily.index.dayofweek < 5]
+    df = pd.DataFrame(index=days)
+    df["Power peak"] = daily["Peak"].reindex(days)
+    df["Power base"] = daily["Base"].reindex(days)
+    df["TTF"], df["TTF date"] = last_before(ttf, days, ttf_max_age)
+    df["EUA"], df["EUA date"] = eua_for(eua, days, eua_max_age)
+    df = df.dropna(subset=["Power peak", "Power base", "TTF", "EUA"])
+    if df.empty:
+        return df, pd.Series(dtype=float)
+    df["Fuel cost"] = df["TTF"] / efficiency
+    df["Carbon cost"] = ef / efficiency * df["EUA"]
+    cost = df["Fuel cost"] + df["Carbon cost"]
+    flex = flexible_run(prices, cost)
+    for c in ("Run hours", "Run spread", "Starts"):
+        df[c] = flex[c].reindex(df.index)
+    return df, cost
 
 
 # ─── Generation (Energy-Charts public_power, public net generation) ───

@@ -12,10 +12,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import power_data  # noqa: E402
+import common  # noqa: E402
 
 SRC = (ROOT / "views" / "power.py").read_text(encoding="utf-8")
 assert "_EUA_MAX_AGE = 14 " in SRC
-_ns = {"pd": pd, "np": np, "power_data": power_data, "_EUA_MAX_AGE": 14}
+_ns = {"pd": pd, "np": np, "power_data": power_data, "common": common, "_EUA_MAX_AGE": 14}
 exec(SRC[SRC.index("# ─── Page sentences"):SRC.index("# ─── End of page sentences ───")], _ns)
 T = pd.Timestamp
 D = dt.date
@@ -279,19 +280,27 @@ def test_backtest_sentence_flexible_plant_without_a_larger_stress_figure():
 
 def test_hedge_sentence_power_sold_gas_leg_is_the_whole_exposure():
     # Audit r5/11, r5/14 #2, r5/28 #1, r5/36 B2: with the power sold, the correlation does not reduce the gas leg;
-    # r5/26 #5: the 0.41 is day-ahead, not forward, power.
+    # r5/26 #5: the 0.41 is day-ahead, not forward, power. 2026-12 audits r/06 B1, C2, r/09 B3, C5: one name for the
+    # plant, the start point is the close, the carbon of the gas is given, and the Risk page's book is named.
     s = _ns["_hedge_sentence"](T("2027-01-01"), T("2027-01-01"), True, 5, T("2026-12-21"), False,
-                               (0.4112, 36, T("2026-11-01"), ""))
-    assert s == ("A plant that has sold January power forward buys the gas on TTF Jan-27, the front month. What if it "
-                 "waits 5 business days instead of buying on Mon 21 Dec? With its power sold, the gas purchase below is its "
-                 "whole exposure. Only if it also waits to sell the power do the two partly offset: day-ahead peak "
-                 "power and TTF have a correlation of 0.41 (monthly changes, 36 months to Nov 2026). Forward power "
-                 "is not measured here.")
-    assert "smaller" not in s
+                               (0.4112, 36, T("2026-11-01"), ""), start="now, at the close of Fri 18 Dec",
+                               carbon=(48779.58, 48779.58 * 80.86, T("2026-12-14")))
+    assert s == ("The flexible plant (400 MW) has sold January power forward and buys the gas on TTF Jan-27, the front "
+                 "month. What if it waits 5 business days instead of buying now, at the close of Fri 18 Dec? With its "
+                 "power sold, its whole exposure is this gas and its carbon (48,780 t, €3.94m at the 14 Dec EUA auction "
+                 "price). Below is the gas, the larger part. Once bought, both are the Risk page's book. "
+                 "Only if it also waits to sell the power do power and gas partly offset (day-ahead peak power and TTF: "
+                 "correlation 0.41, monthly changes, 36 months to Nov 2026). Forward power is not measured here.")
+    assert "smaller" not in s and ";" not in s
     s2 = _ns["_hedge_sentence"](T("2027-02-01"), T("2027-02-01"), False, 5, T("2026-12-24"), True, (None, 10))
     assert "TTF Feb-27. What if" in s2 and "(a US holiday on which NYMEX publishes no settlement)" in s2
     assert s2.endswith("there are only 10 month-on-month changes of complete months, fewer than the 24 needed to show a "
                        "correlation.")
+
+
+def test_power_page_age_limits_match_power_data():
+    """The Power page's carry rules are the ones behind the plant's volume (power_data.plant_days)."""
+    assert _ns["_EUA_MAX_AGE"] == power_data.EUA_MAX_AGE == 14 and power_data.TTF_MAX_AGE == 5
 
 
 # ─── Round 5, item 11 (audit r5/33 #1): an old delivery day is written with its year and its age ───
