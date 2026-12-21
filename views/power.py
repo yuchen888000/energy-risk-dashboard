@@ -34,7 +34,7 @@ EFFICIENCIES = (0.45, 0.50, 0.60)
 # basis for gas data exchange; the ICE Endex contract specifications do not state it): Platts uses 0.053942 tCO2e/MMBtu (HHV) = 0.053942 x 3.412142
 # MMBtu/MWh = 0.18406 tCO2 per MWh of gas. (The often-quoted 0.202 is per MWh on a net, lower
 # heating value basis and would overstate the carbon cost of TTF-priced gas by about 10%.)
-GAS_EF = 0.18406
+GAS_EF = common.GAS_EF   # kept in common.py: the Risk page's book sizes its carbon with the same value
 CARBON_PER_MWH = GAS_EF / EFFICIENCY   # tCO2 per MWh of power at the central efficiency
 PLANT_MW = 400
 _LOOKBACK = 250            # day-on-day changes behind the 1-in-20 figures

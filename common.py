@@ -3177,6 +3177,14 @@ def gas_season(delivery):
 # USD instrument; nothing is carried forward.
 FX_TICKER = "EURUSD=X"
 BOOK_EUR_LINE = {"CARB.L": "CARB.MI"}
+# The Risk page's book: a European utility's gas and carbon purchase book. It has sold power forward from a gas plant
+# and bought the gas (TTF futures) and the carbon for it (EU Carbon ETC, on its euro line) with futures. Only the two
+# purchase legs are in the book; the power sold is not.
+BOOK_GAS = "TTF Natural Gas"
+# Emission intensity of natural gas in tCO2 per MWh of gas, on the higher heating value basis TTF is quoted in. The
+# Power page's carbon cost per MWh (views/power.py GAS_EF, with its derivation) and the book's carbon tonnes per MWh of
+# gas bought both use this one value.
+GAS_EF = 0.18406
 USD_FUTURES = ("BZ=F", "CL=F")
 USD_FUNDS = ("CARB.L", "KRBN", "ICLN")
 LONG_FROM = dt.date(2007, 7, 30)   # Brent's first Yahoo row: the long history for the 2008 scenario and the 10-day moves
@@ -3207,8 +3215,23 @@ def quote_kind(ticker):
 
 
 def book_panel_tickers(carbon_short, carbon_ticker):
-    """Column name -> Yahoo ticker of the euro book: as panel_tickers, with EU Carbon ETC on its euro line."""
-    return panel_tickers(carbon_short, BOOK_EUR_LINE.get(carbon_ticker, carbon_ticker))
+    """Column name -> Yahoo ticker of the book's two legs: TTF and the carbon benchmark, EU Carbon ETC on its euro
+    line (CARB.MI)."""
+    return {BOOK_GAS: "TTF=F", carbon_short: BOOK_EUR_LINE.get(carbon_ticker, carbon_ticker)}
+
+
+def book_sizes(gas_eur, gas_price, eua_price, carbon_short, ef=None):
+    """The book's two positions from the gas bought: `gas_eur` euros of TTF at `gas_price` (EUR/MWh) is gas_eur /
+    gas_price MWh; the carbon for it is MWh x GAS_EF tonnes, bought for tonnes x `eua_price` (EUR/t) euros in EU Carbon
+    ETC, whose price follows EUA futures. dict(positions = name -> euro notional, mwh, tonnes), or None without a
+    positive gas or EUA price."""
+    ef = GAS_EF if ef is None else ef
+    if not gas_price or not eua_price or gas_price <= 0 or eua_price <= 0 or pd.isna(gas_price) or pd.isna(eua_price):
+        return None
+    mwh = gas_eur / gas_price
+    tonnes = mwh * ef
+    return dict(positions={BOOK_GAS: float(gas_eur), carbon_short: float(tonnes * eua_price)}, mwh=float(mwh),
+                tonnes=float(tonnes))
 
 
 def one_per_day(s):
@@ -3233,17 +3256,17 @@ def eur_returns(close, kind, fx=None):
 
 @st.cache_data(ttl=3600, show_spinner="Computing book returns in euros...")
 def book_returns_panel(start, end, carbon_short, carbon_ticker):
-    """Daily euro P&L per euro of notional of TTF, WTI, Brent and carbon, one column each (not NaN-aligned), as
-    returns_panel. None when EUR/USD or fewer than two series are available."""
-    fx = load_close(FX_TICKER, start, end)
-    if fx.notna().sum() < 30:
-        return None
+    """Daily euro P&L per euro of notional of the book's legs (TTF and carbon), one column each (not NaN-aligned),
+    as returns_panel. EUR/USD is read only for a USD leg (a carbon proxy fund). None when a leg has no usable
+    series (missing_book_legs names it)."""
+    tickers = book_panel_tickers(carbon_short, carbon_ticker)
+    fx = (load_close(FX_TICKER, start, end) if any(quote_kind(t) != "eur" for t in tickers.values()) else None)
     out = {}
-    for name, ticker in book_panel_tickers(carbon_short, carbon_ticker).items():
+    for name, ticker in tickers.items():
         close = load_close(ticker, start, end)
-        if close.notna().sum() > 30:
+        if close.notna().sum() > 30 and (quote_kind(ticker) == "eur" or fx.notna().sum() >= 30):
             out[name] = eur_returns(close, quote_kind(ticker), fx)
-    return pd.DataFrame(out) if len(out) >= 2 else None
+    return pd.DataFrame(out) if len(out) == len(tickers) else None
 
 
 MIN_ROWS = 31   # prices a series needs in the range before its returns are used (book_returns_panel, compute_core)
@@ -3292,7 +3315,8 @@ def missing_book_legs(start, end, positions, carbon_short, carbon_ticker):
     A list of dict(name, ticker, position, reason), in the book's order; empty when every held leg has data. A
     USD leg also needs EUR/USD (FX_TICKER); without it every USD leg is listed with that reason."""
     tickers = book_panel_tickers(carbon_short, carbon_ticker)
-    fx_ok = load_close(FX_TICKER, start, end).notna().sum() >= 30
+    fx_ok = (not any(quote_kind(t) != "eur" for t in tickers.values())
+             or load_close(FX_TICKER, start, end).notna().sum() >= 30)
     out = []
     for name, ticker in tickers.items():
         pos = float(positions.get(name, 0.0) or 0.0)
@@ -3732,7 +3756,8 @@ def ten_day_summary(close, kind, fx=None):
     _ue = _rise.idxmax()
     out = dict(up=float(_rise.max()), up_end=_ue, up_start=_c.index[_c.index.get_loc(_ue) - TEN_DAYS],
                up_from=float(_from[_ue]), up_floor=_floor,
-               down=float(mv.min()), down_end=mv.idxmin(), sigma=sigma,
+               down=float(mv.min()), down_end=mv.idxmin(),
+               down_start=_c.index[_c.index.get_loc(mv.idxmin()) - TEN_DAYS], sigma=sigma,
                k_up=float(_rise.max()) / sq, k_down=abs(float(mv.min())) / sq,
                p99=float(np.percentile(mv, 99)), p1=float(np.percentile(mv, 1)),
                first=close.dropna().index[0], last=close.dropna().index[-1], n=len(mv),
@@ -3747,13 +3772,15 @@ def severity_shocks(summ, short, ref="Brent Crude Oil"):
     """Shock sizes per instrument and direction: the worst 10-day move ('W'); for a short-history instrument, the
     larger of its own and the reference's standardised size times its own 10-day volatility ('B', borrowed).
     A borrowed fall of 100% or more would need a price at or below zero, so the own worst fall is kept instead and
-    the instrument is listed in `capped`. Returns (name -> dict(up=(move, tag), down=(move, tag)), capped)."""
-    r = summ[ref]
+    the instrument is listed in `capped`. Without `ref` in `summ` nothing is borrowed: every shock is the
+    instrument's own worst move (the gas and carbon book, whose scenario numbers each come from a dated window).
+    Returns (name -> dict(up=(move, tag), down=(move, tag)), capped)."""
+    r = summ.get(ref)
     out, capped = {}, []
     for name, s in summ.items():
         sq = s["sigma"] * np.sqrt(TEN_DAYS)
         up, down = (s["up"], "W"), (s["down"], "W")
-        if name in short:
+        if name in short and r is not None:
             if r["k_up"] * sq > abs(s["up"]):
                 up = (r["k_up"] * sq, "B")
             if r["k_down"] * sq > abs(s["down"]):
@@ -3876,7 +3903,7 @@ def pair_sentence(p, positions):
 
 
 def diversification_box(dc, positions):
-    """(kind, text) of the alert box: kind is 'warning', 'watch' or None."""
+    """(kind, text) of the alert box: kind is 'warning', 'caution' or None."""
     if dc is None or not dc["judged"]:
         return None, ""
     if dc["warning"]:
@@ -3900,7 +3927,7 @@ def diversification_box(dc, positions):
                         f"days ({p['lo']:.2f} to {p['hi']:.2f}). With only this pair at its 30-day correlation, the book's parametric VaR 95% "
                         f"is €{p['v_pair'] / 1e6:,.3f}m, against €{dc['v250'] / 1e6:,.3f}m with the 250-day "
                         "correlations.")
-        return "watch", "🔵 " + " ".join(bits)
+        return "caution", "🔵 CAUTION: " + " ".join(bits)
     return None, ""
 
 
@@ -3941,13 +3968,13 @@ def _nonpos_note(names, summ):
             "the worst moves shown leave them out.") if bits else ""
 
 
-# Units of the price each leg is quoted in (CARB.MI, the euro line of EU Carbon ETC, is a price per ETC share).
-PRICE_UNITS = {"TTF Natural Gas": ("€", "/MWh"), "Brent Crude Oil": ("$", "/bbl"), "WTI Crude Oil": ("$", "/bbl")}
+# Units of the price each position is quoted in, written after the number as in the price tiles (CARB.MI, the euro
+# line of EU Carbon ETC, is a price per ETC share in EUR).
+PRICE_UNITS = {"TTF Natural Gas": "€/MWh", "Brent Crude Oil": "$/barrel", "WTI Crude Oil": "$/barrel"}
 
 
 def price_text(name, p):
-    cur, unit = PRICE_UNITS.get(name, ("€", ""))
-    return f"{'-' if p < 0 else ''}{cur}{abs(p):,.2f}{unit}"
+    return f"{p:,.2f} {PRICE_UNITS.get(name, 'EUR')}"
 
 
 def reverse_short_leg(names, rev):
@@ -3982,7 +4009,7 @@ def reverse_unreachable(names, rev, summ=None):
         if alt is not None:
             k = alt["alone"]
             r = float(alt["r"][names.index(k)])
-            out += f" The short {k} position loses it alone if {k} rises {pct(r)}, the other legs unchanged."
+            out += f" The short {k} position loses it alone if {k} rises {pct(r)}, the other positions unchanged."
             s = (summ or {}).get(k)
             if s:
                 out += (f" That is beyond its worst 10-day rise in the data ({s['up']:+.1%})." if r > s["up"] else
@@ -4034,6 +4061,8 @@ def reverse_sentence(names, rev, prices=None, summ=None):
                     f"({sm['down'] if r < 0 else sm['up']:+.1%}).")
         else:
             out += " Each of these is within its worst 10-day move in the data."
+    if (np.asarray(rev["w"], float) >= 0).all():
+        out += " The book is long only, so only falls can reach the 10-day loss limit: a rise is a gain."
     return out
 
 
@@ -4062,7 +4091,7 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, 
                      "held position has no data in the window" + (f": {', '.join(left)}" if left else "") + ".")
         lines.append(line)
         gap = -worst["pnl"] - loss_limit
-        line = (f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m" + (", an example value" if placeholder else "")
+        line = (f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m" + (", example values" if placeholder else "")
                 + f"), the worst scenario loss, with fixed quantities, is {'above' if gap > 0 else 'below'} it by €{abs(gap) / 1e6:,.2f}m.")
         if worst["type"] == "historical":
             line += f" That scenario runs {worst['days']} trading days and the limit is for 10."
@@ -4073,13 +4102,13 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, 
             over = bool(beyond_history(names, rev["r"], summ))
             above = -worst["pnl"] > loss_limit
             lines.append(
-                ("So the limit is lost only with the scenario's combination of moves. Along the legs' usual "
-                 "co-movement it takes a move larger than any in the data." if above and over else
-                 "Both agree: moves of a size the data has seen can lose the limit." if above else
-                 "Both agree: no scenario loses the limit, and the reverse test needs a move larger than any in "
-                 "the data." if over else
-                 "The scenarios stay within the limit, but the reverse test reaches it with moves the data has "
-                 "seen, combined in a way no scenario covers."))
+                ("So the 10-day loss limit is lost only with the scenario's combination of moves. Along the "
+                 "positions' usual co-movement it takes a move larger than any in the data." if above and over else
+                 "Both agree: moves of a size the data has seen can lose the 10-day loss limit." if above else
+                 "Both agree: no scenario loses the 10-day loss limit, and the reverse test needs a move larger "
+                 "than any in the data." if over else
+                 "The scenarios stay within the 10-day loss limit, but the reverse test reaches it with moves the "
+                 "data has seen, combined in a way no scenario covers."))
     return lines
 
 
@@ -4087,27 +4116,19 @@ MIN_STRESS_ROWS = 200   # returns an instrument needs in the stress period befor
 
 
 def narratives(carbon_short, carbon_ok, held=None, positions=None):
-    """The narrative scenarios (spec 4.4): core factors and directions. The carbon scenario only when carbon
-    is EU Carbon ETC (a proxy fund is not an allowance price). With TTF and Brent held on opposite sides, the
-    scenario that moves both against the book (`own`: each sized by its own worst 10-day move)."""
-    # In a demand collapse carbon falls with oil (EU carbon fell about a third in a week in March 2020, S&P Global,
-    # 18 Mar 2020), so it is a core factor; its correlation with oil in the data (from Sep 2021) is near zero and
-    # would leave it about flat.
-    out = [dict(name="Gulf supply disruption", core={"Brent Crude Oil": "up", "TTF Natural Gas": "up"}),
-           dict(name="Demand collapse", core={"Brent Crude Oil": "down",
-                                              **({carbon_short: "down"}
-                                                 if carbon_ok and (held is None or carbon_short in held) else {})})]
-    if carbon_ok:
-        out.append(dict(name="Carbon market shock", core={carbon_short: "down"}))
-    # Long TTF and short Brent loses most when gas falls as oil rises (16 Dec 2026: TTF -6.5%, Brent +3.6%, the
-    # book beyond its VaR 95%). None of the scenarios above moves the two that way (2026-12 audit r2/49).
+    """The narrative scenario of the gas and carbon purchase book: TTF and carbon moving against the book together
+    (falling, for a book that bought both), sized by the worst real 10-day window in which they did (`own`: the moves
+    come from worst_joint_window, tagged [J]). Only when both legs are held and carbon is EU Carbon ETC (a proxy fund
+    is not an allowance price). Each leg's own worst fall is a single-factor row already, and the two can come from
+    different windows, so stacking them is only a bound (the row's `bound`)."""
     pos = positions or {}
-    g, b = pos.get("TTF Natural Gas", 0), pos.get("Brent Crude Oil", 0)
-    if g and b and (g > 0) != (b > 0):
-        out.append(dict(name="Gas falls as oil rises" if g > 0 else "Gas rises as oil falls", own=True,
-                        core={"TTF Natural Gas": "down" if g > 0 else "up",
-                              "Brent Crude Oil": "up" if g > 0 else "down"}))
-    return out
+    g, c = pos.get(BOOK_GAS, 0), pos.get(carbon_short, 0)
+    if not (carbon_ok and g and c) or (held is not None and not {BOOK_GAS, carbon_short} <= set(held)):
+        return []
+    name = (f"{BOOK_GAS} and {carbon_short} " + ("fall" if g > 0 and c > 0 else "rise" if g < 0 and c < 0 else
+                                                 "move against the book"))
+    return [dict(name=name, own=True, core={BOOK_GAS: "down" if g > 0 else "up",
+                                            carbon_short: "down" if c > 0 else "up"})]
 
 
 def _own(shock):
@@ -4132,7 +4153,8 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
     euro daily returns of the stress period (all instruments, not NaN-aligned), `recent_rets` the same for the
     last 3 years, `positions` the euro notionals.
 
-    Single-factor rows: one held instrument moves by its shock, the others by zero. Narrative rows: the core
+    Single-factor rows: one held instrument moves by its shock, the others by zero, only in the direction that loses
+    (a long leg's fall, a short leg's rise): a gain row says nothing about what can hurt the book. Narrative rows: the core
     factors move by their shocks and every other held instrument by its conditional mean given them [C], with a
     daily covariance x 10 (zero mean), cut to the instrument's own worst 10-day move in the same direction. The
     conditional mean is computed with the stress period's covariance and with the last 3 years', and the row
@@ -4141,10 +4163,10 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
     MIN_STRESS_ROWS returns in the stress period is not computed, and left out when none of those is held. Each
     row: dict(name, type, moves = name -> (move, tag), pnl, missing, cov).
 
-    The TTF and Brent narrative ("Gas falls as oil rises") moves its two core legs by one real window, `joint`
-    (worst_joint_window: name -> move), tagged 'J'; its row also carries `bound`, the P&L with each core leg at its
-    own worst move, a bound only, since those moves come from different years. Without `joint` the row is not
-    computed."""
+    The book's narrative ("TTF Natural Gas and EU Carbon ETC fall", narratives) moves its two core legs by one real window,
+    `joint` (worst_joint_window: name -> move), tagged 'J'; its row also carries `bound`, the P&L with each core leg
+    at its own worst move, a bound only, since those moves can come from different windows. Without `joint` the row
+    is not computed."""
     held = [k for k, v in positions.items() if v]
     rows = []
     for k in held:
@@ -4152,6 +4174,8 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
             continue
         for d in ("up", "down"):
             mv, tag = shocks[k][d]
+            if positions[k] * mv >= 0:
+                continue
             rows.append(dict(name=f"{k} {'rise' if d == 'up' else 'fall'}", type="single factor",
                              moves={k: (mv, tag)}, pnl=positions[k] * mv, missing=[], cov=None))
     for nar in narratives(carbon_short, carbon_ok, held, positions):

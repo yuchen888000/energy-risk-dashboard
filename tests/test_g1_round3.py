@@ -112,8 +112,8 @@ def test_reverse_pick_prefers_the_move_nearer_the_data():
 
 
 def test_book_on_a_page_whose_commodity_is_not_held():
-    assert 'st.session_state.get(f"pos_{_leg}", _defaults.get(_leg, 0.0)) == 0' in SRC
-    assert '"not held in it (position 0)."' in SRC and "in this book:**" in SRC
+    assert 'st.session_state.get("book_gas", _GAS_DEFAULT) == 0' in SRC
+    assert '"not held in it (position 0)."' in SRC and "position in the book:**" in SRC
 
 
 def test_to_watch_hidden_for_a_past_end_date():

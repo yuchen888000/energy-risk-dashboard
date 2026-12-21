@@ -151,7 +151,9 @@ def test_cmo_and_methodology_wording():
     assert "is associated with shocks in other commodity markets" in _SRC
     assert "but industrial metals were" in _SRC and "net transmitters in all four." in _SRC
     assert "with a different group of commodities leading each time" not in _SRC
-    assert "sized from each instrument's worst 10 days" not in _SRC and "([B])" in _SRC
+    # The gas and carbon book sizes each scenario by a dated move in the data: nothing borrowed from Brent ([B]).
+    assert "sized from each instrument's worst 10 days" not in _SRC and "([B])" not in _SRC
+    assert "([W], with its dates)" in _SRC
     assert "This page starts on 1 Sep 2021" not in common.CARBON_CANDIDATES[0]["note"]
 
 
