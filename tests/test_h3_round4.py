@@ -67,7 +67,7 @@ def test_unusual_sentence_names_the_span():
     m = re.search(r"^def unusual_sentence\(.*?(?=^\S)", MARKET, re.S | re.M)
     ns = {"MOVE_LO_PCT": 1, "MOVE_HI_PCT": 99, "NEAR_SHARE": 0.10,
           "near_line": lambda c, share=0.10: abs(c['latest'] - c['hi']) <= share * abs(c['hi']),
-          "rank_words": lambda c: "above the 99th percentile"}
+          "rank_words": lambda c: "above the 99th percentile", "at_rank": lambda c: "is above the 99th percentile"}
     exec(m.group(0), ns)
     c1 = dict(lo=-4.95, hi=4.74, latest=5.02, fires=True)
     s = ns["unusual_sentence"](c1, None, "the 3 years to 17 Dec 2026", "",

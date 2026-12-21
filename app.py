@@ -55,7 +55,7 @@ with st.sidebar:
     st.date_input("End Date", value=common.berlin_today(), key="end_date")
     if _on_power:
         # The Power page prices carbon from EEX auctions in €/t, not from the ETC used elsewhere.
-        st.caption("Carbon on this page: EUA primary-auction prices from EEX, €/tCO2. If EEX "
+        st.caption("Carbon on this page: EUA primary-auction prices from EEX, €/t. If EEX "
                    "cannot be reached, the page says so and shows no spread rather than use an "
                    "approximate price.")
     else:

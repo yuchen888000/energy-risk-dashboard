@@ -52,6 +52,15 @@ BANNED = {
     r"Yahoo's": "Yahoo Finance's",
     r"loses? the (10-day )?loss limit|is lost only|loss limit, lost by": "reaches the 10-day loss limit",
     rf"(?<![\d:.,{{])\b[1-9] ({_MON})\b": "two-digit day (07 Jan 2027)",
+    # Round 4 J3 (audit r6/05, r6/08): Market CSV and AI input names, Power units and day names.
+    r"Risk Data|daily-loss check": "the Market page's own name; Large 1-day change and Large 5-day change checks",
+    r"GARCH daily volatility now|day 10 ahead|selected-period average|current GARCH daily volatility":
+        "current GARCH volatility, GARCH day-10 forecast, average 30-day volatility over the selected range",
+    r"\bdelivery days\b": "delivery business days (the Power page leaves weekends out)",
+    r"[^\"'\d]20\d\dQ[1-4]\b": "Q4 2025",
+    r"€/tCO2|EUR/tCO2": "€/t (CSV: EUR/t)",
+    r"Volatility of the last 30": "Standard deviation of the last 30 changes (a €/MWh figure, not a volatility)",
+    r"excl\. LULUCF|per euro of GDP": "excluding land use; per million euro of GDP",
     r"€\{[^}]*\}/(MWh|t)\b|€\d[\d,.]*/(MWh|t)\b": "number then unit: 69.79 €/MWh",
 }
 
