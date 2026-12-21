@@ -25,6 +25,14 @@ commodity = ctx.commodity
 compare_label = ctx.compare_label
 start_date, end_date = ctx.start_date, ctx.end_date
 CARBON_TICKER = ctx.carbon["ticker"]
+# Carbon: the whole page reads the ETC's euro line (CARB.MI), as the Risk page does, so every page shows one carbon
+# price. The USD line (CARB.L) mixes EUR/USD into each move and often has no trade (audit r5/05, r5/06 #4).
+if ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']:
+    commodity = dict(commodity, ticker=common.eur_line(commodity['ticker']), unit="EUR")
+    selected_commodity = f"{ctx.carbon['short']} ({commodity['ticker']}, EUR)"
+COMPARE_TICKER = common.eur_line(ctx.compare_ticker) if ctx.compare_ticker == CARBON_TICKER else ctx.compare_ticker
+if COMPARE_TICKER != ctx.compare_ticker:
+    compare_label = f"{ctx.carbon['short']} ({COMPARE_TICKER}, EUR)"
 
 NEWS_DAYS = 7          # headlines older than this are not "current"
 PER_SITE_CAP = 3       # at most this many headlines from one site, so no single publisher dominates
@@ -118,9 +126,9 @@ with st.sidebar.expander("Methodology: Market page"):
 
 st.title("Market Intelligence")
 
-if "TTF=F" in (commodity['ticker'], ctx.compare_ticker):
+if "TTF=F" in (commodity['ticker'], COMPARE_TICKER):
     common.show_saved_copy_note(start_date)
-core = common.compute_core(commodity['ticker'], ctx.compare_ticker, start_date, end_date)
+core = common.compute_core(commodity['ticker'], COMPARE_TICKER, start_date, end_date)
 if core is None:
     st.warning("Please select a longer time range (at least 30 days of data required).")
     st.stop()
@@ -138,7 +146,7 @@ CHECK_TICKER = commodity['ticker']
 check_name = selected_commodity
 _header_core = core
 if ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']:
-    _core_eur = common.compute_core(common.eur_line(commodity['ticker']), ctx.compare_ticker, start_date, end_date)
+    _core_eur = common.compute_core(common.eur_line(commodity['ticker']), COMPARE_TICKER, start_date, end_date)
     if _core_eur is not None and len(_core_eur['ref3y']['rets']) >= 250:
         CHECK_TICKER, core = common.eur_line(commodity['ticker']), _core_eur
         check_name = f"{ctx.carbon['short']}, euro line ({CHECK_TICKER}, EUR)"
@@ -147,10 +155,8 @@ if ctx.is_carbon:
     _cn = f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}"
     if ctx.carbon['ticker'] == "CARB.L":
         # The point a reader needs in view; the full note (ETC share price, roll yield, fees, inception) is the tooltip.
-        st.caption(f"Carbon benchmark: **{ctx.carbon['name']}**, an ETC that tracks ICE EUA futures. Its price is in "
-                   "USD, not €/t, so its moves include EUR/USD."
-                   + (f" The answer and the checks use its euro line (`{CHECK_TICKER}`)." if EUR_CHECKS else ""),
-                   help=_cn)
+        st.caption(f"Carbon benchmark: **{selected_commodity}**, an ETC share price on its euro line that tracks ICE "
+                   "EUA futures.", help=_cn + f" This page uses the same ETC's euro line, {commodity['ticker']}.")
     else:
         common.fold_caption(_cn, fold=False)
 
@@ -971,7 +977,7 @@ def day_words(day, n=1):
 # Closing times: TTF and the carbon ETC close in European hours, the US futures (Brent, WTI, diesel, copper) in the
 # New York afternoon or around midday.
 _EUROPEAN_CLOSE, _NEW_YORK_CLOSE = {'TTF=F', 'CARB.L', 'CARB.MI'}, {'BZ=F', 'CL=F', 'HO=F'}
-_pair = {CHECK_TICKER, ctx.compare_ticker}
+_pair = {CHECK_TICKER, COMPARE_TICKER}
 corr_close_note = (" The two series close at different times (TTF and EU Carbon ETC in European hours, Brent, WTI "
                    "and diesel in the New York afternoon), so a move after the European close reaches the European "
                    "series only the next day, which pushes the same-day correlation down."

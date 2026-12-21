@@ -72,11 +72,11 @@ def test_base_day_sentence():
 
 def test_carbon_checks_use_the_euro_line():
     assert common.eur_line("CARB.L") == "CARB.MI"
-    assert "common.compute_core(common.eur_line(commodity['ticker']), ctx.compare_ticker" in SRC
+    # The whole page switches to the euro line, as the Risk page does (one carbon price on every page).
+    assert "commodity = dict(commodity, ticker=common.eur_line(commodity['ticker']), unit=\"EUR\")" in SRC
+    assert "COMPARE_TICKER = common.eur_line(ctx.compare_ticker)" in SRC
     assert "_vs = common.vol_summary(core, name=check_name" in SRC
     assert "no trade that day" in SRC
-    # The Risk page's GARCH figure quoted on the page is still the USD line's while the Risk page uses it.
-    assert "(USD line)" in SRC
 
 
 def test_thin_trading_line_has_no_volatility_claim():
