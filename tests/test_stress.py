@@ -428,7 +428,7 @@ def test_summary_lines_above_and_below():
     below = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
     assert "below it by €1.74m" in below[1] and "-€5.76m" in below[0] and "placeholder" not in below[1]
     above = common.summary_lines(dict(worst, pnl=-9e6), 2, 7.5e6, True, None, [], 0, None)
-    assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[0]
+    assert "above it by €1.50m" in above[1] and "2 historical scenarios are left out" in above[2]
 
 
 def test_summary_says_when_the_loss_is_out_of_reach():
@@ -588,7 +588,7 @@ def test_summary_compares_the_10_day_loss_with_the_10_day_limit_only():
     # A 10-day loss is not set against the 1-day VaR limit (2026-12 audits r/15, r/31, r/36).
     worst = dict(name="Y", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     lines = common.summary_lines(worst, 0, 7.5e6, False, None, [], 0, None)
-    assert lines[0] == "Worst scenario on this page: Y (single factor, 10 days), book P&L -€5.76m."
+    assert lines[0] == "Worst 10-day scenario: Y (single factor), book P&L -€5.76m."
     assert "VaR 95% limit" not in " ".join(lines) and "below it by €1.74m" in lines[1]
     src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
     assert "x VaR 95% limit (1-day)" not in src
@@ -598,13 +598,13 @@ def test_summary_says_how_the_scenarios_and_the_reverse_test_fit():
     names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
     below = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     last = common.summary_lines(below, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("Both agree: no scenario loses the 10-day loss limit")
+    assert last.startswith("Both agree: no 10-day scenario loses the 10-day loss limit")
     above = dict(below, pnl=-9.39e6)
     last = common.summary_lines(above, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
     assert last.startswith("So the 10-day loss limit is lost only with the scenario's combination of moves")
     inside = dict(_rev_ttf(), r=np.array([-0.5, -0.007, 0.017]))
     last = common.summary_lines(below, 0, 7.5e6, True, inside, names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("The scenarios stay within the 10-day loss limit, but the reverse test reaches it")
+    assert last.startswith("The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it")
     for t in (last,):
         assert not FORBIDDEN.search(t)
 
@@ -824,12 +824,44 @@ def test_fold_caption_never_cuts_after_a_label(monkeypatch):
 def test_summary_lines_names_left_out_scenarios():
     worst = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     line = common.summary_lines(worst, ["Lehman collapse (2008)", "Covid and oil price war (2020)"], 7.5e6, True,
-                                None, [], 0, None)[0]
+                                None, [], 0, None)[-1]
     assert ("2 historical scenarios are left out because a held position has no data in the window"
             ": Lehman collapse (2008), Covid and oil price war (2020).") in line
     assert "1 historical scenario is left out" in common.summary_lines(worst, ["Lehman collapse (2008)"], 7.5e6,
-                                                                        True, None, [], 0, None)[0]
-    assert "left out" not in common.summary_lines(worst, [], 7.5e6, True, None, [], 0, None)[0]
+                                                                        True, None, [], 0, None)[-1]
+    assert "left out" not in " ".join(common.summary_lines(worst, [], 7.5e6, True, None, [], 0, None))
+
+
+def test_replayed_window_is_not_set_against_the_10_day_limit():
+    """A 31-day replay loss is given over its own days, never as a share of the 10-day loss limit (r5 review)."""
+    worst = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
+    rp = dict(name="Fall from the August 2022 peak", pnl=-6.01e6, days=31)
+    lines = common.summary_lines(worst, 0, 7.5e6, True, None, [], 0, None, replay=rp)
+    assert lines[0] == "Worst 10-day scenario: TTF Natural Gas fall (single factor), book P&L -€5.76m."
+    assert "below it by €1.74m" in lines[1]
+    assert lines[2] == ("Worst replayed window: Fall from the August 2022 peak, book P&L -€6.01m over 31 trading "
+                        "days. It is not compared with the 10-day loss limit, which is for 10 days.")
+    # A historical window passed as the worst scenario is moved to the replay line: no limit comparison.
+    hist = dict(name="X", type="historical", horizon="31 trading days", pnl=-9e6, days=31)
+    lines = common.summary_lines(hist, 0, 7.5e6, True, None, [], 0, None)
+    assert len(lines) == 1 and "above it" not in lines[0] and "%" not in lines[0]
+    src = (Path(__file__).resolve().parents[1] / "views" / "risk.py").read_text()
+    assert 'type="historical"' not in src and "_worst_replay" in src
+
+
+def test_forward_curve_drops_a_repeated_last_row(monkeypatch):
+    """Yahoo can repeat its last row (fault test yf_duplast): the curve keeps one row per date, the last."""
+    idx = pd.bdate_range("2026-11-02", "2026-12-18")
+    syms = ["CLF27.NYM", "CLG27.NYM", "CLH27.NYM"]
+    px = pd.DataFrame({s: np.linspace(70, 72, len(idx)) + i for i, s in enumerate(syms)}, index=idx)
+    data = pd.concat({"Close": px, "High": px + 0.5, "Low": px - 0.5}, axis=1)
+    data = pd.concat([data, data.iloc[[-1]]])
+    monkeypatch.setattr(common, "_curve_download", lambda symbols, start: data[[c for c in data.columns
+                                                                                 if c[1] in symbols]])
+    monkeypatch.setattr(common, "shared_download", lambda t, s: pd.DataFrame())
+    import datetime as dt
+    curve = common.forward_curve("CL", today=dt.date(2026, 12, 18))
+    assert len(curve) and curve["Contract"].is_unique
 
 
 # ─── 15 Dec 2026: reverse stress compared in its own measure, closes at or below zero named ───

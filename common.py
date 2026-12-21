@@ -2743,6 +2743,10 @@ def forward_curve(root, n=12, today=None):
     # 45 days: the front and back contracts' closes of about a month ago, for the spread a month ago.
     _from = today - dt.timedelta(days=45)
     data = _curve_download(tuple(symbols), _from)
+    # One row per date, the last: Yahoo can repeat its last row, and a repeated date made `s.index[-1] in
+    # highs.index` below a Series ("The truth value of a Series is ambiguous", fault test yf_duplast, r/33).
+    if data is not None and not data.empty:
+        data = data[~data.index.duplicated(keep='last')]
     if data is not None and not data.empty and 'Close' in data:
         closes = data['Close']
         if isinstance(closes, pd.Series):
@@ -2760,6 +2764,7 @@ def forward_curve(root, n=12, today=None):
     if _shared:
         _b = _batch[_shared]
         _b = _b[_b.index >= pd.Timestamp(_from)]
+        _b = _b[~_b.index.duplicated(keep='last')]
         closes = closes.reindex(index=closes.index.union(_b.index),
                                 columns=list(dict.fromkeys(list(closes.columns) + _shared)))
         # The shared download's price wherever it has the row; the curve's own only for a day it lacks (it keeps
@@ -4073,29 +4078,39 @@ def distance_contradicts(names, rev, summ):
     return bool(beyond_history(names, rev["r"], summ)) and rev.get("d99") is not None and rev["d"] < rev["d99"]
 
 
-def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, dmax_end, summ=None, prices=None):
-    """The lines of the stress-test summary. `worst` is dict(name, type, horizon, pnl, days) or None, `n_left_out`
+def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, dmax_end, summ=None, prices=None,
+                  replay=None):
+    """The lines of the stress-test summary. `worst` is the worst 10-day scenario, dict(name, type, horizon, pnl,
+    days), or None; `replay` the worst replayed historical window, dict(name, pnl, days), or None. `n_left_out`
     the historical scenarios left out, as a list of their names (named on the page) or a count, `rev` is
     reverse_stress's dict for `names` or None, `summ` the ten_day_summary of each instrument (for beyond_history),
-    `prices` the last price of each leg (for the price levels of the reverse stress test). The worst 10-day loss is
-    compared with the 10-day loss limit only, not with the 1-day VaR limit (2026-12 audits r/15, r/31, r/36). With
-    both a worst scenario and a reverse stress move, a last line says how the two fit together."""
+    `prices` the last price of each position (for the price levels of the reverse stress test).
+
+    Only a 10-day loss is compared with the 10-day loss limit (not with the 1-day VaR limit, 2026-12 audits r/15,
+    r/31, r/36): a replayed window of another length is given as its own loss over its own days, with no share of
+    the limit (r5: a 31-day loss read as a share of the 10-day limit). A `worst` that is not a 10-day scenario is
+    treated as `replay`. With both a 10-day scenario and a reverse stress move, a last line says how the two fit
+    together."""
+    if worst is not None and (worst.get("type") == "historical" or worst.get("days", TEN_DAYS) != TEN_DAYS):
+        replay, worst = replay or worst, None
     lines = []
     left = list(n_left_out) if isinstance(n_left_out, (list, tuple)) else None
     n_left = len(left) if left is not None else n_left_out
+    left_txt = (f" {n_left} historical scenario{'s are' if n_left != 1 else ' is'} left out because a held position "
+                "has no data in the window" + (f": {', '.join(left)}" if left else "") + ".") if n_left else ""
     if worst is not None:
-        line = (f"Worst scenario on this page: {worst['name']} ({worst['type']}, {worst['horizon']}), book P&L "
-                f"{eur_m(worst['pnl'])}.")
-        if n_left:
-            line += (f" {n_left} historical scenario{'s are' if n_left != 1 else ' is'} left out because a "
-                     "held position has no data in the window" + (f": {', '.join(left)}" if left else "") + ".")
-        lines.append(line)
+        lines.append(f"Worst 10-day scenario: {worst['name']} ({worst['type']}), book P&L {eur_m(worst['pnl'])}.")
         gap = -worst["pnl"] - loss_limit
-        line = (f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m" + (", example values" if placeholder else "")
-                + f"), the worst scenario loss, with fixed quantities, is {'above' if gap > 0 else 'below'} it by €{abs(gap) / 1e6:,.2f}m.")
-        if worst["type"] == "historical":
-            line += f" That scenario runs {worst['days']} trading days and the limit is for 10."
-        lines.append(line)
+        lines.append(f"Against the 10-day loss limit (€{loss_limit / 1e6:,.1f}m"
+                     + (", example values" if placeholder else "")
+                     + f"), that loss, with fixed quantities, is {'above' if gap > 0 else 'below'} it by "
+                       f"€{abs(gap) / 1e6:,.2f}m.")
+    if replay is not None:
+        lines.append(f"Worst replayed window: {replay['name']}, book P&L {eur_m(replay['pnl'])} over "
+                     f"{replay['days']} trading days. It is not compared with the 10-day loss limit, which is for "
+                     "10 days." + left_txt)
+    elif left_txt:
+        lines.append(left_txt.strip())
     if rev is not None:
         lines.append(reverse_sentence(names, rev, prices, summ))
         if worst is not None and not reverse_unreachable(names, rev) and summ:
@@ -4105,10 +4120,10 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, 
                 ("So the 10-day loss limit is lost only with the scenario's combination of moves. Along the "
                  "positions' usual co-movement it takes a move larger than any in the data." if above and over else
                  "Both agree: moves of a size the data has seen can lose the 10-day loss limit." if above else
-                 "Both agree: no scenario loses the 10-day loss limit, and the reverse test needs a move larger "
-                 "than any in the data." if over else
-                 "The scenarios stay within the 10-day loss limit, but the reverse test reaches it with moves the "
-                 "data has seen, combined in a way no scenario covers."))
+                 "Both agree: no 10-day scenario loses the 10-day loss limit, and the reverse test needs a move "
+                 "larger than any in the data." if over else
+                 "The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it with moves "
+                 "the data has seen, combined in a way no scenario covers."))
     return lines
 
 

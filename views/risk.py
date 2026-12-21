@@ -1799,25 +1799,26 @@ if positions:
 
 st.subheader("Stress Tests: What Would Hurt This Book")
 if _metrics_ok:
-    _cands = []
+    # Only 10-day scenarios are set against the 10-day loss limit; the replayed windows run 8 to 31 trading days, so
+    # the worst of them is given as its own loss over its own days (r5 review).
+    _replays = []
     _left_out = []
     for sc in SCENARIOS:
         _r = _replay.get(sc["name"])
         if not isinstance(_r, dict) or not _r["days"]:
             continue
         if "book" in _r:
-            _cands.append(dict(name=sc["name"], type="historical", horizon=f"{_r['days']} trading days",
-                               pnl=_r["book"], days=_r["days"]))
+            _replays.append(dict(name=sc["name"], pnl=_r["book"], days=_r["days"]))
         elif _r.get("missing_held"):
             _left_out.append(sc["name"])
-    for _h in _hypo:
-        if _h["pnl"] is not None:
-            _cands.append(dict(name=_h["name"], type=_h["type"], horizon="10 days", pnl=_h["pnl"], days=10))
+    _cands = [dict(name=_h["name"], type=_h["type"], horizon="10 days", pnl=_h["pnl"], days=10)
+              for _h in _hypo if _h["pnl"] is not None]
     _worst = min(_cands, key=lambda c: c["pnl"]) if _cands else None
+    _worst_replay = min(_replays, key=lambda c: c["pnl"]) if _replays else None
     _lines = common.summary_lines(_worst, _left_out, loss_limit, _placeholder, _rev,
                                   _rev["names"] if _rev else [], _rev["dmax"] if _rev else 0,
                                   _rev["dmax_end"] if _rev else None, summ=_summ,
-                                  prices=_rev["prices"] if _rev else None)
+                                  prices=_rev["prices"] if _rev else None, replay=_worst_replay)
     if _lines:
         with st.container(border=True):
             for _l in _lines:
@@ -1834,11 +1835,12 @@ if _metrics_ok:
                       + ("Kupiec rejects at 5%: too many)." if _p20 < 0.05 and _x20 > 1 else "Kupiec does not reject).")
                       if _x20 is not None else "."))
     if _worst is not None:
-        _bk.append(f"Worst scenario: {_worst['name']}"
-                   + (f" ({_worst['days']} trading days)" if _worst['type'] == "historical" else "")
-                   + f", {common.eur_m(_worst['pnl'])}, "
+        _bk.append(f"Worst 10-day scenario: {_worst['name']}, {common.eur_m(_worst['pnl'])}, "
                    + (f"{-_worst['pnl'] / loss_limit:.0%} of the €{loss_limit / 1e6:,.1f}m 10-day loss limit."
                       if _worst['pnl'] < 0 else "a gain."))
+    if _worst_replay is not None and _worst_replay['pnl'] < 0:
+        _bk.append(f"The worst replayed window, {_worst_replay['name']}, lost €{-_worst_replay['pnl'] / 1e6:,.2f}m "
+                   f"over {_worst_replay['days']} trading days.")
     _book_slot.markdown(" ".join(_bk))
 
 
