@@ -398,7 +398,11 @@ def load_eua_auctions(start, end, today=None):
                         and e.response.status_code == 404 and today < first + dt.timedelta(days=7)))
             if not not_yet:
                 is_404 = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 404
-                errors.append(f"{year}: " + (f"EEX has not published its {year} report" if is_404 else plain_error(e)))
+                # Two months after the year's first auction a 404 means the report file could not be found, not that
+                # it is not out yet (audit r5/33 #1: "has not published its 2026 report" on 21 Dec 2026).
+                late = year < today.year or today >= first + dt.timedelta(days=60)
+                errors.append(f"{year}: " + (("EEX's report file was not found (HTTP 404)" if late else
+                                              f"EEX has not published its {year} report") if is_404 else plain_error(e)))
     if not parts:
         return pd.Series(dtype=float), errors
     s = pd.concat(parts).sort_index()
