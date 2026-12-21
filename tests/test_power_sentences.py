@@ -84,7 +84,7 @@ def test_where_sentence_uses_the_median_and_names_the_highest_since():
     others = pd.Series(vals, index=idx)
     prev30 = pd.Series([581.07, 452.77, 233.07, 57.44, 47.59, 5.69, 11.85])
     s = _ns["_where_sentence"](47.77, others, prev30, "last 12 months")
-    assert s == (f" That is higher than on 90% of delivery days in the last 12 months. It is the highest since "
+    assert s == (f" That is higher than on 90% of delivery business days in the last 12 months. It is the highest since "
                  f"{idx[-2]:%a %d %b} but below the +57.44 €/MWh median of the previous 30 calendar days.")
     assert "average" not in s
 
@@ -92,7 +92,7 @@ def test_where_sentence_uses_the_median_and_names_the_highest_since():
 def test_where_sentence_low_and_below():
     others = pd.Series([-30.0, 0.0, 10.0, 20.0], index=pd.bdate_range("2026-12-14", periods=4))
     s = _ns["_where_sentence"](-20.0, others, pd.Series([5.0]), "selected range")
-    assert s == (" That is lower than on 75% of delivery days in the selected range. It is the lowest since Mon 14 Dec "
+    assert s == (" That is lower than on 75% of delivery business days in the selected range. It is the lowest since Mon 14 Dec "
                  "and below the +5.00 €/MWh median of the previous 30 calendar days.")
     # Higher than every earlier day: the highest in the period.
     s2 = _ns["_where_sentence"](50.0, others, pd.Series(dtype=float), "selected range")
@@ -103,7 +103,7 @@ def test_where_sentence_low_and_below():
 # ─── Item 5: why the peak block averages below baseload, by season ───
 def test_peak_base_winter_names_morning_and_evening_not_solar_as_the_reason_now():
     s = _ns["_peak_base_sentence"](0.0, 0.60, "last 12 months")
-    assert s == ("The peak block averaged below baseload on 0% of delivery days in the last 30 days and 60% in the last "
+    assert s == ("The peak block averaged below baseload on 0% of delivery business days in the last 30 days and 60% in the last "
                  "12 months: midday solar, spring to autumn. With little solar, as now, the flexible plant can still earn "
                  "on days with a negative peak spread, in the morning and evening peaks.")
 
@@ -231,7 +231,7 @@ def test_below_cost_share_time_weighted():
 
 def test_quarter_sentence_and_gas_bill_compare():
     s = _ns["_quarter_sentence"](24.42e6, 57, 6.07e6, 12.39e6, 4.1, 3.6, 5.7)
-    assert s.startswith("This quarter to date (57 delivery days) the flexible plant would have made at most €24.4m, "
+    assert s.startswith("This quarter to date (57 delivery business days) the flexible plant would have made at most €24.4m, "
                         "against €6.1m to €12.4m in the full quarters shown.")
     assert "quarter to date" not in _ns["_quarter_sentence"](None, 63, 6e6, 12e6, 4.1, 3.6, 5.7)
     # The euros and the 2011 dollars are not compared without saying so (audit r5/11).

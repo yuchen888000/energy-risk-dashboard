@@ -108,7 +108,7 @@ def test_unusual_sentence():
     c5 = _chg["change_check"](ch5, float(np.median(ch5)), r.index[-252])
     s = _chg["unusual_sentence"](c1, c5, "the 3 years to 16 Dec 2026")
     assert s.startswith("**Is this move unusual? Yes, the 1-day change.** The 1-day change (")
-    assert "is at the lowest of 1-day changes" in s and "5-day change" in s and "1st or 99th percentile" in s
+    assert "is the lowest of 1-day changes" in s and "is at the lowest" not in s and "5-day change" in s and "1st or 99th percentile" in s
     assert not re.search("[\u2013\u2014]", s)
     c1 = _chg["change_check"](ch1, float(np.median(ch1)), r.index[-252])
     assert "Is this move unusual? No.**" in _chg["unusual_sentence"](c1, c5, "x")

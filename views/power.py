@@ -119,7 +119,7 @@ def _where_sentence(x, others, prev30, period_label, fmt=lambda d: f"{d:%a %d %b
         return ""
     hi = (others < x).mean() >= 0.5
     out = (f" That is {'higher' if hi else 'lower'} than on {((others < x) if hi else (others > x)).mean():.0%} of "
-           f"delivery days in the {period_label}.")
+           f"delivery business days in the {period_label}.")
     # Highest since the last day at or above it when it rose from the day before, else lowest since.
     up = x > others.iloc[-1]
     past = others[others >= x] if up else others[others <= x]
@@ -137,9 +137,9 @@ def _peak_base_sentence(cheap_30, cheap_period, period_label):
     share only: on the 32 winter (Nov to Feb) delivery days of 2025-26 with a negative peak spread, the flexible plant's
     run periods were mostly 06:00 to 10:00 and 15:00 to 22:00 Berlin time (20 Dec 2026 check on the page's data), so
     when the recent share is low the sentence names the morning and evening price peaks instead."""
-    head = (f"The peak block averaged below baseload on {cheap_30:.0%} of delivery days in the last 30 days and "
+    head = (f"The peak block averaged below baseload on {cheap_30:.0%} of delivery business days in the last 30 days and "
             f"{cheap_period:.0%} in the {period_label}" if pd.notna(cheap_30) else
-            f"The peak block averaged below baseload on {cheap_period:.0%} of delivery days in the {period_label}")
+            f"The peak block averaged below baseload on {cheap_period:.0%} of delivery business days in the {period_label}")
     solar_now = pd.notna(cheap_30) and cheap_30 >= 0.2
     return (head + ": midday solar, spring to autumn. "
             + ("So the flexible plant can earn when the peak spread is negative." if solar_now else
@@ -220,14 +220,18 @@ def _driver_sentence(sd_power, sd_fuel, sd_carbon, n):
             f"power, {sd_fuel:.0f} for the fuel cost and {sd_carbon:.1f} for the carbon cost.")
 
 
-def _last_change_sentence(prev_day, d_power, d_fuel, d_carbon):
+def _last_change_sentence(prev_day, d_power, d_fuel, d_carbon, carbon_held=None):
     """The latest day-on-day change of the peak spread split into its three legs, in €/MWh of power (audit r5/11: the
-    page did not say why the spread rose from +5.69 on 18 Dec to +47.77 on 21 Dec 2026; power +45.88, fuel +3.80)."""
+    page did not say why the spread rose from +5.69 on 18 Dec to +47.77 on 21 Dec 2026; power +45.88, fuel +3.80).
+    `carbon_held`: the date of the EUA auction both days use, when they use the same one; the carbon cost then reads
+    "held at the 14 Dec auction price", not "unchanged", since the market price moves on (audit r6/06 C1)."""
     d = d_power - d_fuel - d_carbon
     # Each leg is given as its effect on the spread, so a higher fuel or carbon cost shows with a minus sign.
     leg = lambda x, name: f"{name} unchanged" if abs(x) < 0.005 else f"{x:+.2f} from {name}"
+    carbon = (f"the carbon cost held at the {pd.Timestamp(carbon_held):%d %b} auction price"
+              if carbon_held is not None and abs(d_carbon) < 0.005 else leg(-d_carbon, 'the carbon cost'))
     return (f"Since {prev_day:%a %d %b} the peak spread {'rose' if d >= 0 else 'fell'} by {abs(d):.2f} €/MWh: "
-            f"{leg(d_power, 'power')}, {leg(-d_fuel, 'the fuel cost')}, {leg(-d_carbon, 'the carbon cost')}.")
+            f"{leg(d_power, 'power')}, {leg(-d_fuel, 'the fuel cost')}, {carbon}.")
 
 
 def _wind_sentence(moves, wind):
@@ -275,15 +279,17 @@ def _summary(day, future, css, where, fall95, n_changes, stress, watch, day_txt=
     return q + where + risk + stale + (" To watch: " + "; ".join(watch) + "." if watch else "")
 
 
-def _watch_items(today, pause, front, front_exp, holidays, eua=None, t_per_mwh=None):
+def _watch_items(today, pause, front, front_exp, holidays, eua=None, t_per_mwh=None, etc_move=None):
     """What to watch, dated (audit r/14 #9): (short, long) pairs. `pause` = (last auction, first auction) when the carbon
     price is the last before EEX's year-end pause; `front` and `front_exp` the TTF front contract and its last trading day
     (exchange rule, common.contract_expiry) with `front[2]`, the price gap to the next contract, or None; `holidays` the
     date of the largest rise of the spread in the last 30 changes when today falls in the Christmas to New Year weeks,
     else None. The pause is a pause in the page's carbon data, not a market event, so it comes last and says that EUA
     futures keep trading, with the spread's sensitivity: `eua` is the carried auction price and `t_per_mwh` the tCO2
-    per MWh of power at 50% (audit r5/11, r5/14 #7, r5/21 #1). Being a data note, it has no short form (None) and
-    stays out of the headline's Watch list."""
+    per MWh of power at 50% (audit r5/11, r5/14 #7, r5/21 #1). `etc_move` = (change, from day, to day) of the
+    platform's carbon price, EU Carbon ETC (CARB.MI), from its close on the auction day to its last close: applied to
+    the auction price, it gives the move since the auction and its effect on the spread (audit r6/06 C1). Being a data
+    note, it has no short form (None) and stays out of the headline's Watch list."""
     out = []
     if front is not None and pd.Timestamp(front_exp).normalize() >= pd.Timestamp(today):
         gap = front[2]
@@ -304,9 +310,26 @@ def _watch_items(today, pause, front, front_exp, holidays, eua=None, t_per_mwh=N
                     f"{pause[0]:%d %b} auction price"
                     + (f" ({eua:.2f} €/t)" if eua is not None and pd.notna(eua) else "")
                     + "; EUA futures keep trading"
-                    + (f", and each +5 €/t on them takes {5 * t_per_mwh:.2f} €/MWh off the spread at 50%."
+                    + (f". {_carry_text(etc_move, eua, t_per_mwh)} (each +5 €/t: {5 * t_per_mwh:.2f} €/MWh)."
+                       if _carry_text(etc_move, eua, t_per_mwh) else
+                       f", and each +5 €/t on them takes {5 * t_per_mwh:.2f} €/MWh off the spread at 50%."
                        if t_per_mwh else ".")))
     return out
+
+
+def _carry_text(etc_move, eua, t_per_mwh):
+    """'EU Carbon ETC (CARB.MI, EUR) rose 5.97% from its 14 Dec close to 17 Dec: on 80.86 €/t that is +4.83 €/t,
+    which would take 1.78 €/MWh off the spread at 50%' (no full stop). The ETC tracks ICE EUA futures, so its % move
+    stands in for theirs. '' when a figure is missing or the move is under 0.05%."""
+    if etc_move is None or eua is None or pd.isna(eua) or not t_per_mwh or abs(etc_move[0]) < 0.0005:
+        return ""
+    chg, d0, d1 = etc_move
+    dt = eua * chg
+    eff = dt * t_per_mwh
+    return (f"EU Carbon ETC (CARB.MI, EUR) {'rose' if chg > 0 else 'fell'} {abs(chg):.2%} from its "
+            f"{pd.Timestamp(d0):%d %b} close to {pd.Timestamp(d1):%d %b}: on {eua:.2f} €/t that is {dt:+.2f} €/t, "
+            f"which would {'take' if eff > 0 else 'add'} {abs(eff):.2f} €/MWh {'off' if eff > 0 else 'to'} the spread "
+            "at 50%")
 
 
 def _below_cost_share(prices, cost_per_day, days):
@@ -342,7 +365,7 @@ def _quarter_sentence(qtd, qtd_days, full_lo, full_hi, starts_day, start_lo, sta
     is complete."""
     out = ""
     if qtd is not None:
-        out += f"This quarter to date ({qtd_days} delivery days) the flexible plant would have made at most €{qtd / 1e6:.1f}m"
+        out += f"This quarter to date ({qtd_days} delivery business days) the flexible plant would have made at most €{qtd / 1e6:.1f}m"
         out += (f", against €{full_lo / 1e6:.1f}m to €{full_hi / 1e6:.1f}m in the full quarters shown. "
                 if pd.notna(full_lo) else ". ")
     return out + (f"Starting {starts_day:.1f} times a day would cost ${start_lo:.1f}m to ${start_hi:.1f}m a quarter "
@@ -749,7 +772,8 @@ eff_table = pd.DataFrame({
               f"{(last_year[f'CSS peak {_eff(e)}'] > 0).mean():.0%}", f"{(_last30d[f'CSS peak {_eff(e)}'] > 0).mean():.0%}"]
     for e in EFFICIENCIES
 }, index=[f"Peak spread, {day:%d %b} (€/MWh)", f"Baseload spread, {day:%d %b} (€/MWh)",
-          f"Days with a positive peak spread, {period_label}", "Days with a positive peak spread, last 30 days"])
+          f"Delivery business days with a positive peak spread, {period_label}",
+          "Delivery business days with a positive peak spread, last 30 days"])
 eff_table.columns.name = "Efficiency (HHV)"
 st.subheader("High or Low?")
 fig1, ax1 = plt.subplots(figsize=(14, 4))
@@ -773,9 +797,9 @@ st.markdown(f"In the {period_label} the peak spread at 50% ran from {_ly.min():+
             f"median {_ly.median():+.2f}. By plant efficiency (HHV):")
 st.table(eff_table)
 common.fold_caption(f"{period_label.capitalize()}: {last_year.index[0]:%d %b %Y} to {day:%d %b %Y}, "
-                    f"{len(last_year)} delivery days; last 30 days: {len(_last30d)}. "
+                    f"{len(last_year)} delivery business days (weekends are left out); last 30 days: {len(_last30d)}. "
                     + (f"Since {df.index[0]:%b %Y} the peak spread at 50% was positive on "
-                       f"{(df['CSS peak'] > 0).mean():.0%} of days. " if has_year else "")
+                       f"{(df['CSS peak'] > 0).mean():.0%} of delivery business days. " if has_year else "")
                     + "50% HHV is about 55% LHV.")
 
 # ─── 3. Why it moved ───
@@ -810,7 +834,10 @@ _wind = power_data.peak_wind(gen)
 _below = _below_cost_stats(prices, cost, _cost(0.60, df), df.index[df.index > day - pd.Timedelta(days=30)], gen)
 # The latest change, leg by leg, comes first (audit r5/11); it needs the day before in the data, a week at most.
 _lc = _legs.iloc[-1] if len(_legs) and _legs.index[-1] == day and _legs.iloc[-1].notna().all() else None
-st.markdown((_last_change_sentence(df.index[-2], *_lc) + " " if _lc is not None else "")
+# Both days on the same carried EUA auction: the carbon cost is held, not unchanged in the market (audit r6/06 C1).
+_held = (latest["EUA date"] if len(df) >= 2 and pd.notna(latest["EUA date"])
+         and df["EUA date"].iloc[-2] == latest["EUA date"] else None)
+st.markdown((_last_change_sentence(df.index[-2], *_lc, carbon_held=_held) + " " if _lc is not None else "")
             + _driver_sentence(*(_legs[c].std() for c in _legs), len(_legs)) + " "
             + _wind_sentence(_moves, _wind))
 common.fold_caption(_coal_sentence(power_data.generation_shares(gen), _below), fold=False)
@@ -883,7 +910,7 @@ _cheap_30 = (_last30d["Power peak"] < _last30d["Power base"]).mean() if len(_las
 common.fold_caption(_peak_base_sentence(_cheap_30, _cheap_peak, period_label), fold=False)
 fig_q, (axq1, axq2) = plt.subplots(2, 1, figsize=(14, 5), sharex=True,
                                    gridspec_kw={"height_ratios": [2, 1]})
-_labels = [str(p) + (" (to date)" if p == by_q.index[-1] and _partial else "") for p in by_q.index]
+_labels = [f"Q{p.quarter} {p.year}" + (" (to date)" if p == by_q.index[-1] and _partial else "") for p in by_q.index]
 _x = np.arange(len(by_q))
 axq1.bar(_x, by_q["margin"] / 1e6, color="seagreen")
 axq1.set_ylabel("€m")
@@ -901,15 +928,15 @@ _folded("How the margin is built", "The plant runs in exactly the periods whose 
            "offering at that cost would be dispatched, and pays nothing to start, stop or stay on. So the margin cannot "
            "be negative and is an upper bound, not a finding about what gas plants earn; it shows that the average "
            "peak spread hides profitable hours."
-           + (" From 2025Q4 prices are per 15 minutes instead of hourly; the finer periods alone raise the margin "
+           + (" From Q4 2025 prices are per 15 minutes instead of hourly; the finer periods alone raise the margin "
               + (f"by {_res_lo:.0f}%" if f"{_res_lo:.0f}" == f"{_res_hi:.0f}" else f"by {_res_lo:.0f} to {_res_hi:.0f}%")
-              + " (the same prices averaged to hours, 2025Q4 onwards), so quarters "
+              + " (the same prices averaged to hours, Q4 2025 onwards), so quarters "
               "before and after are not fully comparable." if pd.notna(_res_lo) else "")
            + f" The plant would start {_starts_day:.1f} times a day in the {period_label}"
            + (f", and {_single:.0%} of its {_n_runs:,} runs last a single {_period_word}" if _n_runs else "")
            + ". Start costs use NREL's lower-bound median wear-and-tear cost for a gas combined-cycle start ($35 "
            "per MW for a hot start, $55 for a warm start, in 2011 dollars, excluding start fuel; Kumar et al., Power "
-           f"Plant Cycling Costs, NREL 2012, Table 1-1) for {PLANT_MW} MW and {_q_days} delivery days a quarter, not "
+           f"Plant Cycling Costs, NREL 2012, Table 1-1) for {PLANT_MW} MW and {_q_days} delivery business days a quarter, not "
            "converted to euros or to today's prices. Real plants avoid these costs by running through some "
            "loss-making hours or keeping a minimum output.")
 
@@ -953,7 +980,7 @@ _vol_from = df["dCSS"].iloc[-30:].index[0]   # the rolling window of "dCSS vol" 
 r1.metric(f"1-in-20 day-on-day fall in the peak spread (last {len(recent)} changes)", f"{css_fall95:.2f} €/MWh",
           help=f"5th percentile of the last {len(recent)} day-on-day changes in the peak spread at 50%, shown as "
                "a positive number (historical VaR 95% of the daily change). Monday is compared with Friday.")
-r2.metric(f"Volatility of the last 30 changes ({_vol_from:%d %b} to {day:%d %b})", f"{css_vol_now:.2f} €/MWh",
+r2.metric(f"Standard deviation of the last 30 changes ({_vol_from:%d %b} to {day:%d %b})", f"{css_vol_now:.2f} €/MWh",
           help="Standard deviation of the last 30 day-on-day changes in the peak spread (consecutive delivery "
                "business days).")
 r3.metric(f"Flexible plant ({PLANT_MW} MW): 1-in-20 fall in its daily margin (last {len(flex_recent)} changes)",
@@ -968,7 +995,7 @@ r3.metric(f"Flexible plant ({PLANT_MW} MW): 1-in-20 fall in its daily margin (la
 _flex_now = sp_flex is not None and pd.Timestamp(sp_flex["end"]) >= _full["dFlex"].dropna().index[-1]
 _risk_txt = []
 if len(_last30_chg) and css_vol_now > css_fall95:
-    _risk_txt.append("The volatility is above the 1-in-20 fall because of the large moves under Why It Moved.")
+    _risk_txt.append("The standard deviation is above the 1-in-20 fall because of the large moves under Why It Moved.")
 _too_small = False
 if len(_full) >= 2 * _LOOKBACK:
     _bt_css, _bt_n = _fall_backtest(_full["dCSS"].dropna())
@@ -1027,7 +1054,7 @@ if sp_css is not None:
                        else f"{ru['first_end']:%d %b %Y}")
                     + ", so a small change in the data could move the stress period to those dates")
         _now_mean = _peak_mean(recent.index)
-        out += (f". Average peak power price on the window's delivery days: {_peak_mean(_w.index):.2f} €/MWh"
+        out += (f". Average peak power price on the window's delivery business days: {_peak_mean(_w.index):.2f} €/MWh"
                 + (f" (last {len(recent)} changes: {_now_mean:.2f} €/MWh)"
                    if f"{_now_mean:.2f}" != f"{_peak_mean(_w.index):.2f}" else ""))
         return out + "."
@@ -1054,7 +1081,7 @@ _vol = common.break_gaps(df["dCSS vol"])
 ax3.plot(_vol.index, _vol.values, color="purple", linewidth=1)
 ax3.fill_between(_vol.index, _vol.values, 0, color="purple", alpha=0.1)
 ax3.set_ylabel("€/MWh")
-ax3.set_title("Volatility of the last 30 day-on-day changes in the peak clean spark spread (50%), rolling")
+ax3.set_title("Standard deviation of the last 30 day-on-day changes in the peak clean spark spread (50%), rolling")
 plt.tight_layout()
 st.pyplot(fig3)
 
@@ -1148,7 +1175,7 @@ if _switch:
                "but this page has no prices for them. This section therefore uses the next contract still trading "
                f"then, TTF {delivery_month:%b-%y} (`{contract}`): its price, delivery month, days and hours."
                + (f" ICE Endex TTF {_front['delivery']:%b-%y}, the European benchmark, trades until "
-                  f"{_ice_exp:%a %d %b %Y} (two UK business days before the delivery month); the NYMEX contract "
+                  f"{_ice_exp:%a %d %b %Y} (two London business days before the delivery month); the NYMEX contract "
                   "this page uses stops earlier because that day is a US holiday on which NYMEX does not settle."
                   if _ice_exp.normalize() != _front_exp.normalize() else ""))
 # Where "now" starts: the last price of the contract the plant buys (2026-12 audit r/06 C2).
@@ -1329,7 +1356,7 @@ if wait is not None:
            else "")
         + ", 5th to 95th percentile. The model's mean return is zero, so the range is centred on the starting price. "
         "The front-month contract's last trading day comes from the exchange rule "
-        "(NYMEX Dutch TTF, CME rule 1159102.E, normally the same day as ICE Endex TTF: two UK business days "
+        "(NYMEX Dutch TTF, CME rule 1159102.E, normally the same day as ICE Endex TTF: two London business days "
         "before the delivery month), with " + common.expiry_cal_note("TTF") + ". The volume "
         "assumes the plant runs as the flexible plant has recently; a spot (day-ahead) gas comparison is "
         "not shown because no freely licensed daily TTF spot series is available."
@@ -1349,10 +1376,21 @@ if _c0 in _batch and _c1 in _batch:
 _pause_watch = _pause_now if _pause_now is not None and pd.Timestamp(_pause_now[1]).date() >= end_date else None
 _hol = (end_date.month == 12 and end_date.day >= 20) or (end_date.month == 1 and end_date.day <= 6)
 _spike = _last30_chg.idxmax() if _hol and len(_last30_chg) and _last30_chg.max() > 0 else None
+# The platform's carbon price since the carried auction (audit r6/06 C1): EU Carbon ETC on its euro line (CARB.MI),
+# closes only (common.settled_only leaves out a row of today's session), from the auction day to the end date.
+_etc_move = None
+if _pause_watch is not None and ctx.carbon["ticker"] in common.BOOK_EUR_LINE:
+    try:
+        _etc = common.load_close(common.eur_line(ctx.carbon["ticker"]), start_date, end_date).dropna()
+        _a = _etc[_etc.index.normalize() <= pd.Timestamp(_pause_watch[0]).normalize()]
+        if len(_a) and _etc.index[-1] > _a.index[-1]:
+            _etc_move = (float(_etc.iloc[-1] / _a.iloc[-1] - 1), _a.index[-1], _etc.index[-1])
+    except Exception:
+        _etc_move = None
 # The watch list is about the days ahead of the delivery day, so it is shown only when that day is current.
 _watch = ([] if _stale else
           _watch_items(end_date, _pause_watch, (_front["delivery"], _next_c, _gap, _gap_day), _front_exp, _spike,
-                       latest["EUA"], CARBON_PER_MWH))
+                       latest["EUA"], CARBON_PER_MWH, _etc_move))
 st.subheader("Who It Is For and What to Watch")
 st.markdown("For gas-plant trading and dispatch desks and utility risk teams."
             + ("\n\n" + "\n".join(f"- {long}" for _, long in _watch) if _watch else ""))
@@ -1373,7 +1411,7 @@ export = pd.DataFrame({
     "TTF front month (EUR/MWh, HHV)": df["TTF"].round(3).values,
     "TTF price date": df["TTF date"].dt.strftime("%Y-%m-%d").values,
     "TTF price type": [_PRICE_TYPE[_ttf_state(d)] for d in df["TTF date"]],
-    "EUA auction price (EUR/tCO2)": df["EUA"].round(2).values,
+    "EUA auction price (EUR/t)": df["EUA"].round(2).values,
     "EUA auction date": df["EUA date"].dt.strftime("%Y-%m-%d").values,
     "Fuel cost at 50% (EUR/MWh)": df["Fuel cost"].round(3).values,
     "Carbon cost at 50% (EUR/MWh)": df["Carbon cost"].round(3).values,

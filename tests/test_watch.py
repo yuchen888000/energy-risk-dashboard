@@ -314,13 +314,17 @@ def test_directions():
     assert "Lower stocks lift WTI." in so["CL=F"]
     assert any(s.startswith("Lower stocks lift diesel") and "end would weigh on the diesel crack spread" in s
                for s in so["HO=F"])
-    assert "Returning auction supply weighs on EUA prices." in so["CARB.L"]
+    # The auction restart has no sourced direction (audit r6/03 B3): no direction sentence, only the facts.
+    assert so["CARB.L"][0] == ""
+    eex = common.watch_line("CARB.L", today=dt.date(2026, 12, 21))
+    assert eex == ("To watch (checked 21 Dec 2026): EEX's EUA auctions resume on Thu 07 Jan 2027 after a pause since "
+                   "14 Dec (cleared at 80.86 €/t). Each EU auction is 2.2m EUAs, against 2.8m to 3.5m in December.")
     assert "adds supply and weighs on Brent" in so["BZ=F"][0]
 
 
 def test_at_most_one_policy_line_carbon_moves_on():
     eex = common.watch_line("CARB.L", today=dt.date(2027, 1, 7))
-    assert "EUA auctions restart on Thu 07 Jan 2027" in eex and "ETS reform" not in eex
+    assert "EUA auctions resume on Thu 07 Jan 2027" in eex and "ETS reform" not in eex
     vote = common.watch_line("CARB.L", today=dt.date(2027, 1, 8))
     assert vote.startswith("To watch (checked 21 Dec 2026): Parliament's vote on the ETS reform") and "EEX" not in vote
     assert common.watch_line("CARB.L", today=dt.date(2027, 1, 15)).startswith("To watch: The results of EEX's")

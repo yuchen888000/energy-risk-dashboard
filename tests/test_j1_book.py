@@ -208,3 +208,8 @@ def test_power_failure_is_remembered(monkeypatch):
 def test_power_hedge_start_and_label():
     assert 'f"now, at the {\'close\' if _ttf_state(_start_day) == \'close\' else \'price\'} of {_start_day:%a %d %b}"' in POWER
     assert 'w3.metric(f"Std. dev. of the return from {_px_word} ({_horizon} days)"' in POWER
+
+
+def test_top_line_names_the_statistics_end_when_it_differs():
+    # J3: carbon statistics stop at the last Borsa close while the header shows a session price (21 Dec).
+    assert 'f" {_last_px:%d %b} is the last day the statistics use."' in RISK
