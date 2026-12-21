@@ -402,40 +402,17 @@ if commodity['ticker'] == "HO=F":
         # The front contracts a month ago, named when a leg has rolled since (audit6 r/04 B2).
         _ho_m0 = common.front_by_rule("HO", _cr_ago[0]) if _cr_ago else None
         _bz_m0 = common.front_by_rule("BZ", _cr_ago[0]) if _cr_ago else None
-        st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
-                    + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
-                    + (f", diesel {_ho_m:%b-%y} minus Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
-                    + (f" · a month ago {_cr_ago[1]:.2f} ({_cr_ago[0]:%d %b}"
-                       + (f", diesel {_ho_m0:%b-%y} minus Brent {_bz_m0:%b-%y})"
-                          if _ho_m0 and _bz_m0 and (_ho_m0, _bz_m0) != (_ho_m, _bz_m) else ")") if _cr_ago else "")
-                    + (f" · {_cr_lvl} {_cr_q.median():.2f} (median)"
-                       if len(_cr_q) >= 40 and _cr_day > common.PREWAR_END else "")
-                    + f" · last 12 months {_cr_12m.min():.2f} to {_cr_12m.max():.2f} · "
-                    f"{_cr_rank} since {_crack_all.index[0]:%b %Y}")
-        st.caption("A US diesel crack spread: NY Harbor ULSD minus NYMEX Brent, not the ICE gasoil crack (the "
-                   "European benchmark) and not a refinery margin.",
-                   help="One barrel of NY Harbor ULSD (`HO=F` × 42 gallons) minus one barrel of NYMEX Brent "
-                            "futures (`BZ=F`, not Dated Brent), each at its front month by the exchange rule: Brent's "
-                            "delivers one month later"
-                            + (f"; from {_fixed[0]:%d %b %Y}, when a series had already moved to the next contract, "
-                               "the front contract's own close is used" if _fixed else "")
-                            + ". Black dots: the last trading day of a diesel or Brent contract, or the day after, when "
-                            "its series moves to the next contract, marked only when the move is larger than on 95% of the other days. "
-                            "The move on those days can be the gap between two contracts, not the market (31 Mar "
-                            "2026: Brent May-26 expired at 118.35, Jun-26 103.97).")
-        # For the answer at the top: the crack now and a month ago, and how much of diesel's move over the month it
-        # explains (diesel x 42 = crack + Brent on every day both have a close; 2026-12 audits r/04, r/23, r/29, r/30).
-        # The split is taken on the contracts that are front on the crack's day, read on both days, so a roll in the
-        # month (both legs rolled on 01 Dec 2026) does not count the gap between two contracts as a move (audit6
-        # r/04 B2, r/09 B5: Brent Feb-27 rose 0.85 while the front-month series fell 1.93). Without those contracts'
-        # prices a month ago, the front-month series are used and the sentence says so.
+        # A month ago on the same two contracts as today, so a roll in the month (both legs rolled on 01 Dec 2026)
+        # does not count the gap between two contracts as a move (audit6 r/04 B2, r/09 B5: Brent Feb-27 rose 0.85
+        # while the front-month series fell 1.93). The section line and the top box use this one value; without
+        # those contracts' prices a month ago, the front-month series is used and the text says so.
+        _cr_brief, _same = None, None
+        _rolled = (_ho_m0, _bz_m0) != (_ho_m, _bz_m)
         if _cr_ago:
             _ho_c = common.shared_download("HO=F", common._DATA_START)
             _bz_d = common.shared_download("BZ=F", common._DATA_START)
             _hs = common.contract_symbol("HO", _ho_m) if _ho_m else None
             _bs = common.contract_symbol("BZ", _bz_m) if _bz_m else None
-            _same = None
-            _rolled = (_ho_m0, _bz_m0) != (_ho_m, _bz_m)
             if _rolled and _hs in _ho_c and _bs in _bz_d:
                 _hv = [_ho_c[_hs].get(d) for d in (_cr_ago[0], _cr_day)]
                 _bv = [_bz_d[_bs].get(d) for d in (_cr_ago[0], _cr_day)]
@@ -449,9 +426,33 @@ if commodity['ticker'] == "HO=F":
                 _bz_c = _bz_all.reindex(_crack_all.index)
                 _d_diesel = float(_d42.loc[_cr_day] - _d42.loc[_cr_ago[0]])
                 _d_brent = float(_bz_c.loc[_cr_day] - _bz_c.loc[_cr_ago[0]])
+            # Diesel × 42 = crack + Brent, so the month's move splits exactly into the two.
             _cr_brief = dict(now=_cr_now, ago=_cr_now - (_d_diesel - _d_brent) if _same else _cr_ago[1],
                              ago_day=_cr_ago[0], d_diesel=_d_diesel, d_crack=_d_diesel - _d_brent, d_brent=_d_brent,
                              rolled=_rolled, same=_same is not None, ho_m=_ho_m, bz_m=_bz_m)
+        _ago_txt = ("" if _cr_brief is None else
+                    f" · a month ago {_cr_brief['ago']:.2f} ({_cr_brief['ago_day']:%d %b}"
+                    + (", same contracts)" if _cr_brief['same'] else
+                       ", front months, across a contract roll)" if _rolled else ")"))
+        st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
+                    + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
+                    + (f", diesel {_ho_m:%b-%y} minus Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
+                    + _ago_txt
+                    + (f" · {_cr_lvl} {_cr_q.median():.2f} (median)"
+                       if len(_cr_q) >= 40 and _cr_day > common.PREWAR_END else "")
+                    + f" · last 12 months {_cr_12m.min():.2f} to {_cr_12m.max():.2f} · "
+                    f"{_cr_rank} since {_crack_all.index[0]:%b %Y}")
+        st.caption("A US diesel crack spread: NY Harbor ULSD minus NYMEX Brent, not the ICE gasoil crack (the "
+                   "European benchmark) and not a refinery margin. The chart line is front month minus front month.",
+                   help="One barrel of NY Harbor ULSD (`HO=F` × 42 gallons) minus one barrel of NYMEX Brent "
+                            "futures (`BZ=F`, not Dated Brent), each at its front month by the exchange rule: Brent's "
+                            "delivers one month later"
+                            + (f"; from {_fixed[0]:%d %b %Y}, when a series had already moved to the next contract, "
+                               "the front contract's own close is used" if _fixed else "")
+                            + ". Black dots: the last trading day of a diesel or Brent contract, or the day after, when "
+                            "its series moves to the next contract, marked only when the move is larger than on 95% of the other days. "
+                            "The move on those days can be the gap between two contracts, not the market (31 Mar "
+                            "2026: Brent May-26 expired at 118.35, Jun-26 103.97).")
 
 # ─── Section 2b: Forward Curve ───
 _MIN_CONTRACTS = 3

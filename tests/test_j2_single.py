@@ -97,3 +97,9 @@ def test_risk_page_wording():
     assert "The diesel crack spread is" in SRC and "The crack spread is" not in SRC
     assert "may already follow the next contract" in SRC and "shows the {_tr_m:%b-%y} contract" in SRC
     assert "front month {front['Delivery']:%b-%y} ({_fday:%d %b})" in SRC
+
+
+def test_diesel_month_ago_one_value():
+    # One month-ago crack value on the page: the same-contract one in the top box and the section line.
+    assert "a month ago {_cr_brief['ago']:.2f}" in SRC and "a month ago {_cr_ago[1]" not in SRC
+    assert "The chart line is front month minus front month." in SRC
