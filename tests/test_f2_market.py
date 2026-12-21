@@ -17,7 +17,8 @@ import news_data  # noqa: E402
 SRC = (ROOT / "views" / "market.py").read_text(encoding="utf-8")
 _filt = {"re": re}
 exec(SRC[SRC.index("# ─── Headline relevance ───"):SRC.index("# With an end date in the past, every headline")], _filt)
-_chg = {"np": np, "pd": pd, "Path": Path, "common": common, "MOVE_LO_PCT": 1, "MOVE_HI_PCT": 99}
+_chg = {"np": np, "pd": pd, "Path": Path, "common": common, "MOVE_LO_PCT": 1, "MOVE_HI_PCT": 99,
+        "NEAR_SHARE": float(re.search(r"^NEAR_SHARE = ([0-9.]+)", SRC, re.M).group(1))}
 exec(SRC[SRC.index("# ─── Large changes ───"):SRC.index("# ─── End of large changes ───")], _chg)
 _COMS = common.build_commodities({"name": "EU Carbon ETC (CARB.L, USD)", "ticker": "CARB.L", "unit": "", "label": ""})
 _KW = {k: _filt["_word_pattern"](v["keywords"]) for k, v in _COMS.items()}

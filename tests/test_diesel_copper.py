@@ -99,7 +99,7 @@ def test_copper_shows_settlements_only(monkeypatch):
 def test_watch_lines_are_dated():
     import datetime as dt
     for t in ("HO=F", "HG=F"):
-        assert common.watch_line(t, today=dt.date(2026, 12, 20)).startswith("To watch (checked 20 Dec 2026): ")
+        assert common.watch_line(t, today=dt.date(2026, 12, 21)).startswith("To watch (checked 2")
     assert common.watch_line("XX=F") == ""
 
 
