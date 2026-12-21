@@ -38,7 +38,7 @@ CARBON_CANDIDATES = [
         "pure_eu": True,
         "note": ("WisdomTree Carbon ETC (ISIN JE00BP2PWW32), read on its euro line on Borsa Italiana (CARB.MI). "
                  "CARB.L, the ETC's USD line on the LSE, carries EUR/USD in every move, so the platform reads carbon "
-                 "on the euro line. The ETC tracks ICE EUA futures, but the quote is an ETC share price, not €/tCO2, so "
+                 "on the euro line. The ETC tracks ICE EUA futures, but the quote is an ETC share price, not €/t, so "
                  "its returns also carry roll yield and fees. Its series here starts on 01 Sep 2021: WisdomTree gives "
                  "24 Aug 2021 as the ETC's inception date, so Yahoo Finance's earlier rows are not this ETC."),
     },
@@ -920,10 +920,15 @@ def _raw_close(ticker, start, end):
     return _slice(settled_only(_column(shared_download(ticker, start), ticker), ticker), start, end)
 
 
-def settled_only(close, ticker):
+def settled_only(close, ticker, now=None):
     """`close` without its rows that are not yet a settlement (futures_row_state), for the tickers in
     STATS_SETTLED_ONLY; unchanged for the others. _raw_close and compute_core both call it, so every figure of the
-    page uses the same rows."""
+    page uses the same rows. A Borsa Italiana row (CARB.MI) of today during the session (milan_session_row) is left
+    out the same way: the statistics stop at the last close, as oil's stop at the last settlement, while the page
+    header still shows that row as the latest price (compute_core's header_price)."""
+    if ticker.endswith(".MI"):
+        _lv = close.last_valid_index()
+        return close.drop(_lv) if _lv is not None and milan_session_row(_lv, now) else close
     if ticker not in STATS_SETTLED_ONLY:
         return close
     close = close.dropna()
@@ -1430,9 +1435,17 @@ def vol_context(hist_vol, as_of, vol_now):
                 prewar_median=pre_med, prewar_ratio=(vol_now / pre_med) if pre_med else None)
 
 
-def fmt_vol(daily, decimals=0):
-    """A daily volatility (%) written the one way the pages use: annualised first, daily in brackets."""
-    return f"{daily * ANNUAL:.{decimals}f}% ann. ({daily:.2f}% daily)"
+def day_text(value):
+    """An ISO date ("2026-12-11", as Eurostat gives it) written as the pages write dates ("11 Dec 2026"); the value
+    unchanged when it is not a date. ISO dates stay only in CSV files (glossary: dates)."""
+    d = pd.to_datetime(value, errors='coerce')
+    return value if pd.isna(d) else f"{d:%d %b %Y}"
+
+
+def fmt_vol(daily, decimals=0, prose=False):
+    """A daily volatility (%) written the one way the pages use: annualised first, daily in brackets. "ann." in
+    tiles, tables and the AI input; `prose` writes "annualised" for a sentence (glossary: volatility words)."""
+    return f"{daily * ANNUAL:.{decimals}f}% {'annualised' if prose else 'ann.'} ({daily:.2f}% daily)"
 
 
 def _ordinal(x):
@@ -1622,7 +1635,7 @@ def roll_sentence(ticker, rc, window_returns, level_name="the Q4 2025 level"):
                      f"{rc['adjusted_vol'] * ANNUAL:.0f}% annualised ({rc['adjusted_vol']:.2f}% daily).")
     if rc['rule_only']:
         parts.append(f"{_day_ranges(rc['rule_only'], idx)} {'is a roll day' if len(rc['rule_only']) == 1 else 'are roll days'} "
-                     "by the ICE Brent rule, but the series' close matches no single monthly contract on Yahoo "
+                     "by the NYMEX Brent rule, but the series' close matches no single monthly contract on Yahoo "
                      "Finance, so no adjusted figure is given.")
     if rc['unknown']:
         cand = roll_candidates(root, rc)
@@ -1688,7 +1701,7 @@ def roll_line(ticker, rc):
                 "Contract roll day in the 30-day window: ") + " and ".join(bits))
         if rc.get('adjusted_vol') is not None:
             out += (f". With the new contract's own return on {'that day' if len(bits) == 1 else 'those days'}, the "
-                    f"30-day volatility is {fmt_vol(rc['adjusted_vol'])}")
+                    f"30-day volatility is {fmt_vol(rc['adjusted_vol'], prose=True)}")
     if likely:
         # One likely roll: "a roll on 22 Sep or 23 Sep 2026 is likely ..."; two expiries in the window:
         # "rolls on 20 Mar or 23 Mar 2020 and on 22 Apr 2020 are likely ...".
@@ -2280,13 +2293,16 @@ WATCH = {
     # reform: S&P Global, 14 Dec 2026 (opened 21 Dec 2026): ministers failed to agree on 12 Dec; Parliament "already
     # postponed its own plenary vote on the reforms to January or February"; S&P Global, 9 Dec 2026: "the vote is
     # expected at the January or February plenary". The vote line ends on 14 Jan 2027, before a January plenary
-    # could have voted, so it is checked again then.
+    # could have voted, so it is checked again then. The auction line gives no direction (audit r6/03 B3): the
+    # restart adds supply after the pause, but each EU auction is a fifth smaller than December's, and no source on
+    # the price effect of the 2027 restart was found (searched 21 Dec 2026). EEX also runs Germany's and Poland's
+    # auctions, of other sizes, hence "each EU auction" (audit r6/03 C4).
     "CARB.L": {
         "number": None,
         "policy": [(dt.date(2026, 12, 21), dt.date(2027, 1, 7),
-                    "EEX's EUA auctions restart on Thu 07 Jan 2027 after a pause since 14 Dec (cleared at "
-                    "80.86 €/t). Each is 2.2m EUAs, against 2.8m to 3.5m in December.",
-                    "Returning auction supply weighs on EUA prices."),
+                    "EEX's EUA auctions resume on Thu 07 Jan 2027 after a pause since 14 Dec (cleared at "
+                    "80.86 €/t). Each EU auction is 2.2m EUAs, against 2.8m to 3.5m in December.",
+                    ""),
                    (dt.date(2026, 12, 21), dt.date(2027, 1, 14),
                     "Parliament's vote on the ETS reform is expected in Jan or Feb 2027 (S&P Global, 14 Dec).",
                     "A reform that tightens supply would lift EUA prices.")],

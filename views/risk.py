@@ -130,7 +130,7 @@ st.title("Risk: Prices, VaR and the Book")
 st.markdown(f"Analysing **{selected_commodity}** vs {compare_label}")
 # What the carbon series is, in one line; the full note is in the tooltip.
 if _EUR_LINE:
-    st.caption(f"An ETC share price in euros ({commodity['ticker']}, Borsa Italiana), not EUA futures in €/tCO2.",
+    st.caption(f"An ETC share price in euros ({commodity['ticker']}, Borsa Italiana), not EUA futures in €/t.",
                help=f"**{CARBON_LABEL}**: {CARBON_NOTE} This page uses the same ETC's euro line, "
                     f"{commodity['ticker']}, so its moves carry no EUR/USD.")
 elif ctx.is_carbon or compare_ticker == CARBON_TICKER:

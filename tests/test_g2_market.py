@@ -104,7 +104,7 @@ def test_no_copper_in_market_method_or_visible_notes():
 def test_same_window_sentences_are_wired():
     # One sentence per commodity from prices the page loads: TTF against Brent and carbon, diesel split into Brent and
     # the crack spread, Brent and WTI with the same-month spread; on the 5 days judged.
-    for frag in ("Same 5 days: Brent", "so gas moved", "In $/barrel, diesel moved", "the crack \"\n",
+    for frag in ("Same 5 days: Brent", "so gas moved", "In $/barrel, diesel moved", "the diesel crack \"\n",
                  "Brent minus WTI, both"):
         assert frag.replace('"\n', '') in SRC
     assert "_why5 = (why_sentence(commodity['ticker'], _judged_px" in SRC
