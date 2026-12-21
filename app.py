@@ -65,6 +65,8 @@ with st.sidebar:
 st.sidebar.markdown("---")
 st.sidebar.caption("Built by Yuchen Xia · IHEID MSc International Economics  \n"
                    "Python · Streamlit · yfinance · arch (GARCH) · GDELT · "
-                   "Anthropic Claude API · ENTSO-E · Energy-Charts · EEX · Eurostat")
+                   "Anthropic Claude API · ENTSO-E · Energy-Charts · EEX · Eurostat  \n"
+                   "Prices come from free public sources and can be delayed or revised. "
+                   "For study and discussion only; not investment advice.")
 
 pg.run()

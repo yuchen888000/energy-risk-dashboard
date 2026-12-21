@@ -1423,8 +1423,8 @@ _folded("Caveats",
     "products do. `TTF=F` is a continuous front-month series from Yahoo Finance that jumps when the "
     "contract rolls each month and follows the NYMEX (US) trading calendar. The day-on-day changes behind the risk "
     "figures include the days on which `TTF=F` switches to the next monthly contract: part of that day's change is "
-    "the price gap between two contracts, and the fuel cost (TTF ÷ 0.5) doubles it. No free daily coal price may be "
-    "shown publicly, so the page has no coal plant margin (clean dark spread)."
+    "the price gap between two contracts, and the fuel cost (TTF ÷ 0.5) doubles it. No free daily European coal price "
+    "series is available, so the page has no coal plant margin (clean dark spread)."
 )
 
 _by_source = {}
