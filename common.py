@@ -533,14 +533,20 @@ def show_skipped_days_note(ticker, start, end=None):
 _ZERO_VOLUME_NOTE = {"CARB.L", "CARB.MI"}   # thinly traded: say when the latest day has no trade
 
 
-def header_contract(ticker, start, last_day):
+def header_contract(ticker, start, last_day, today=None):
     """The front contract by the exchange expiry rule (front_by_rule) on `last_day`, for the price header.
 
     Yahoo's continuous series can move to the next contract a few days before the front one stops trading (BZ=F
     showed Brent Feb 27 on 24 Nov 2026, while Jan 27 traded until 30 Nov). Returns dict(symbol, delivery,
     expiry, tracked, own), where `tracked` is the contract the continuous series shows on `last_day`
     (match_front_contract, None if no single match) and `own` the front contract's own closes up to `last_day`
-    from the same download (empty if Yahoo has none). None for a ticker without monthly contracts."""
+    from the same download (empty if Yahoo has none). None for a ticker without monthly contracts.
+
+    `today` (a date, given only when the page shows the latest data): when that front contract stopped trading before
+    `today`, the next contract is the front month now, and its own closes are used when it has one on `last_day`;
+    `expired` then gives (delivery, last trading day) of the contract that stopped. From 1 to 5 Jan 2027 the diesel
+    header showed the final settlement of Jan-27, expired on 31 Dec, while the crack and the curve used Feb-27
+    (2026-12 audit r/32)."""
     if ticker not in CURVE_ROOTS:
         return None
     root = CURVE_ROOTS[ticker][0]
@@ -548,13 +554,23 @@ def header_contract(ticker, start, last_day):
     delivery = front_by_rule(root, d)
     if delivery is None:
         return None
-    sym = contract_symbol(root, delivery)
     batch = shared_download(ticker, start)
-    own = _column(batch, sym).dropna()
-    own = own[own.index <= d]   # an empty RangeIndex would not compare with a date (past end dates, 24 Nov 2026)
+
+    def _own(s):
+        o = _column(batch, s).dropna()
+        return o[o.index <= d]   # an empty RangeIndex would not compare with a date (past end dates, 24 Nov 2026)
+    expiry = contract_expiry(root, pd.Timestamp(delivery))
+    sym, own, expired = contract_symbol(root, delivery), None, None
+    own = _own(sym)
+    if today is not None and expiry is not None and expiry.normalize() < pd.Timestamp(today).normalize():
+        nxt = front_by_rule(root, expiry.normalize() + pd.Timedelta(days=1))
+        n_own = _own(contract_symbol(root, nxt)) if nxt is not None else None
+        if n_own is not None and len(n_own) >= 2 and n_own.index[-1] == d:
+            expired = (pd.Timestamp(delivery), expiry)
+            delivery, sym, own = nxt, contract_symbol(root, nxt), n_own
+            expiry = contract_expiry(root, pd.Timestamp(nxt))
     tracked = match_front_contract(batch, ticker, d) if len(batch) and d in batch.index else None
-    return dict(symbol=sym, delivery=delivery, expiry=contract_expiry(root, pd.Timestamp(delivery)),
-                tracked=tracked, own=own)
+    return dict(symbol=sym, delivery=delivery, expiry=expiry, tracked=tracked, own=own, expired=expired)
 
 
 FOLD_LIMIT = 300   # a note longer than this shows its first sentences; the full note is in its "?" tooltip
@@ -631,7 +647,8 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     _unit = (unit if ticker in CURVE_ROOTS or ticker in SETTLED_ONLY else "EUR" if ticker.endswith(".MI")
              else "USD")
     _dec = PRICE_DECIMALS.get(ticker, 2)
-    hc = header_contract(ticker, start, last_day)
+    hc = header_contract(ticker, start, last_day,
+                         today=new_york_today() if pd.Timestamp(end_date).date() >= berlin_today() else None)
     root = CURVE_ROOTS[ticker][0] if ticker in CURVE_ROOTS else None
     # Which contract the figures are, and a note when that is not what Yahoo's continuous series shows:
     #  - the series shows the rule's front contract: its prices, labelled with that contract;
@@ -650,6 +667,8 @@ def show_price_header(core, ticker, name, unit, end_date, start):
             price, own_used, shown_sym = hc["own"], True, front
         elif t == front:
             shown_sym = front
+        elif own_ok and hc.get("expired"):
+            price, own_used, shown_sym = hc["own"], True, front
         elif own_ok:
             price, own_used, shown_sym = hc["own"], True, front
             early_note = (f"Yahoo Finance's continuous series (`{ticker}`) shows the "
@@ -664,6 +683,12 @@ def show_price_header(core, ticker, name, unit, end_date, start):
                           f"Finance's continuous series (`{ticker}`) shows on {last_day:%d %b}. The front month by the "
                           f"exchange expiry rule is {_fm}, trading until {hc['expiry']:%d %b}, and it has no price on "
                           f"Yahoo Finance for {last_day:%d %b}.{_ol}")
+    if hc is not None and hc.get("expired") and shown_sym == hc["symbol"]:
+        # The contract of the last close stopped trading on that day: name the one that is the front month now.
+        _ex_d, _ex_e = hc["expired"]
+        _since = pd.Timestamp(np.busday_offset(_ex_e.date(), 1, busdaycal=EXPIRY_CALENDARS[root]))
+        early_note = (f"{_ex_d:%b-%y} stopped trading on {_ex_e:%d %b}. The figures above are the "
+                      f"{hc['delivery']:%b-%y} contract's own prices, the front month since {_since:%d %b}.")
     _hg_month, _hg_note, _hg_own = None, "", ""
     if ticker == "HG=F":
         # Copper: the contract Yahoo's settled row shows (it moved to the most active contract before the front one
@@ -1084,6 +1109,18 @@ def compute_core(ticker, compare_ticker, start, end):
 
 # ─── GARCH(1,1) ───
 @st.cache_data(ttl=3600, show_spinner="Fitting GARCH model...")
+def garch_drift_explains(now, d1, d10, long_run):
+    """True when the move of the GARCH forecast from `now` to day 10 can be put down to the pull towards the long-run
+    level: the path goes the same way from now and from day 1, and the long-run level lies on that side of both.
+    A small or large last return moves day 1 first: on 18 Dec 2026 Brent fell from 46% now to 43% on day 1 and
+    then rose towards its long-run 44%, so "falls because the long-run level is below today's" was wrong
+    (2026-12 audits r/27, r/29)."""
+    if long_run is None or now <= 0 or abs(d10 / now - 1) < 0.05:
+        return False
+    up = d10 > now
+    return (long_run > now) == up and (long_run > d1) == up and (d10 > d1) == up
+
+
 def fit_garch(returns_clean, ref_vol):
     """Fit GARCH(1,1) on daily % returns and forecast 10 days ahead. `ref_vol` is the page's reference level,
     an average 30-day volatility (daily, %) from rolling_vol: the Risk page's selected-range average, the Market
@@ -1464,7 +1501,7 @@ def rule_roll_days(root, days):
     return out
 
 
-def roll_sentence(ticker, rc, window_returns, level_name="the pre-war level"):
+def roll_sentence(ticker, rc, window_returns, level_name="the Q4 2025 level"):
     """The line under the volatility heading when the 30-day window contains contract roll days, or ''.
     `rc` is compute_core's window_rolls result for `window_returns`. `level_name` is vol_summary's name for the
     Oct to Dec 2025 reference, so the page uses one name for it."""
@@ -1612,6 +1649,8 @@ def corr_gap_sentence(core):
 # The US-Israeli strikes on Iran that started the war. Before this date the AI input names neither the war
 # nor the strikes, and calls the fixed reference quarter by its months only ("the Oct to Dec 2025 level").
 _STRIKES = pd.Timestamp("2026-02-28")
+# The page's one name for the fixed reference quarter (Oct to Dec 2025, the last full quarter before the strikes).
+Q4_LEVEL = "the Q4 2025 level"
 
 
 def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
@@ -1644,26 +1683,24 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
                     ai=f"{lead}: not available. {why}", prewar_ai="")
     vol_now = float(core['latest_vol'])
     out = dict(ctx=ctx, tile=fmt_vol(vol_now, 0),
-               roll=(roll_sentence(core['ticker'], rc, window_returns,
-                                   "the Oct to Dec 2025 level" if (as_of < _STRIKES or core['ticker'] in _NOT_ENERGY)
-                                   else "the pre-war level")
-                     if with_roll else ""),
+               roll=(roll_sentence(core['ticker'], rc, window_returns, Q4_LEVEL) if with_roll else ""),
                headline=f"{lead}: {vol_now * ANNUAL:.0f}% annualised ({vol_now:.2f}% daily)")
     if ctx is None:
-        out.update(headline2="", detail="", ai=out['headline'], prewar_ai="", level_name="the pre-war level",
+        out.update(headline2="", detail="", ai=out['headline'], prewar_ai="", level_name=Q4_LEVEL,
                    has_multiple=False)
         return out
     # Copper's volatility is compared with the same quarter, named by its dates: the war is not its reference.
     before_strikes = as_of < _STRIKES or core['ticker'] in _NOT_ENERGY
     r = ctx['prewar_ratio']
     out['has_multiple'] = r is not None
-    # Before the strikes the page, like the AI input, names the quarter by its dates, not as "pre-war" (a reader of
-    # a date in 2025 or earlier would otherwise read about an event that had not happened).
-    level = level_ai = ("its Oct to Dec 2025 level" if before_strikes else "its pre-war level")
-    out['level_name'] = ("the Oct to Dec 2025 level" if before_strikes else "the pre-war level")
+    # The page and the AI input name the quarter "the Q4 2025 level" (Q4_LEVEL), a name that cannot be read as
+    # before Russia's invasion of Ukraine (2026-12 audits r/01, r/05, r/31, r/36) and names no later event for an
+    # end date before the strikes.
+    level = level_ai = "its " + Q4_LEVEL.removeprefix("the ")
+    out['level_name'] = Q4_LEVEL
     if r is None:
-        compare, compare_ai = (("no comparison with the Oct to Dec 2025 level", None) if before_strikes
-                               else ("no pre-war reference", "no pre-war reference"))
+        compare, compare_ai = (("no comparison with the Q4 2025 level", None) if before_strikes
+                               else ("no Q4 2025 reference", "no Q4 2025 reference"))
     elif r >= 1.1:
         compare, compare_ai = f"{r:.2f}x {level}", f"{r:.2f}x {level_ai}"
     elif r >= 0.9:
@@ -1674,8 +1711,8 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
     pct = f"highest {span}" if ctx['top_all'] else f"{_ordinal(ctx['p_all'])} percentile {span}"
     # A roll day in the 30-day window lifts or lowers the large figures; say so in the heading itself.
     _n_rolls = len(rc['rolls']) if with_roll and rc is not None and rc['rolls'] else 0
-    roll_flag = ("" if not _n_rolls else " · includes a contract roll day (see below)" if _n_rolls == 1
-                 else f" · includes {_n_rolls} contract roll days (see below)")
+    roll_flag = ("" if not _n_rolls else " · includes a contract roll day (see the details below)" if _n_rolls == 1
+                 else f" · includes {_n_rolls} contract roll days (see the details below)")
     out['headline2'] = f"{compare} · {pct}{roll_flag}"
     headline2_ai = (f"{compare_ai} · " if compare_ai else "") + pct + roll_flag
     detail, detail_ai = "", ""
@@ -1685,15 +1722,12 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
         _first = pd.Timestamp(window_returns.index[0]) if len(window_returns) else as_of
         _overlap = ("; the latest 30-day window overlaps that quarter, so the multiple partly compares the "
                     "quarter with itself" if _first <= PREWAR_END else "")
-        detail_ai += (f"Oct to Dec 2025 level: {_lvl}, the median of that quarter{_overlap}. " if before_strikes else
-                      f"Pre-war level: {_lvl}, the median of Oct to Dec 2025, the last full quarter before the strikes "
-                      f"on Iran on 28 Feb 2026{_overlap}. ")
+        detail_ai += (f"Q4 2025 level: {_lvl}, the median of Oct to Dec 2025"
+                      + ("" if before_strikes else ", the last full quarter before the strikes on Iran on 28 Feb 2026")
+                      + f"{_overlap}. ")
         detail += detail_ai
     elif ctx['prewar_incomplete']:
-        detail += (f"No comparison with the Oct to Dec 2025 level: that quarter is not complete by {as_of:%d %b %Y}. "
-                   if before_strikes else
-                   "No pre-war multiple: the reference quarter (Oct to Dec 2025, the last full quarter before the "
-                   f"strikes on Iran on 28 Feb 2026) is not complete by {as_of:%d %b %Y}. ")
+        detail += f"No comparison with the Q4 2025 level: that quarter is not complete by {as_of:%d %b %Y}. "
     # Name only the episodes that lie inside the history up to the end date (the war began with the strikes of
     # 28 Feb 2026, _WAR_START is the first day of the month after).
     # For oil the largest 30-day volatility in the history is the 2020 crash (Brent 141% annualised on
@@ -1725,10 +1759,11 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
              + (f", a history that includes {listed}" if events else "")
              + "; it does not move with a rolling window.")
     out['detail'] = detail + ranks
-    out['ai'] = (f"{out['headline']}; {headline2_ai.replace(' (see below)', '')}. {detail_ai + ranks}"
+    out['ai'] = (f"{out['headline']}; {headline2_ai.replace(' (see the details below)', '')}. {detail_ai + ranks}"
                  + (f" {out['roll']}" if out['roll'] else ""))
     out['prewar_ai'] = ("" if r is None else
-                        "the Oct to Dec 2025 level" if before_strikes else "the pre-war level (Oct to Dec 2025)")
+                        "the Q4 2025 level (Oct to Dec 2025)" if before_strikes else
+                        "the Q4 2025 level (Oct to Dec 2025, before the Iran war)")
     return out
 
 
@@ -1949,6 +1984,19 @@ def crack_roll_days(index):
     return idx[norm.isin(list(out))]
 
 
+def large_roll_moves(series, roll_days, q=95):
+    """The roll days on which `series` (a level, such as the crack spread) moved by more than the `q`-th percentile of
+    its absolute daily changes on the other days: the only roll days worth marking on a chart. A leg rolls almost
+    every month, so marking every roll day covers the line with dots (2026-12 audit r/35)."""
+    s = pd.Series(series, dtype=float).dropna()
+    ch = s.diff().abs().dropna()
+    roll = ch.index.normalize().isin(pd.DatetimeIndex(roll_days).normalize())
+    if roll.all() or not roll.any():
+        return pd.DatetimeIndex([])
+    cut = float(np.percentile(ch[~roll], q))
+    return pd.DatetimeIndex(ch.index[roll & (ch.values > cut)])
+
+
 def without_roll_days(returns, roll_days, min_days=100):
     """(returns without `roll_days`, how many were left out, VaR 99% of the rest in %) for the VaR section; the VaR is
     None when no roll day is in `returns` or fewer than `min_days` remain, and everything is (None, 0, None) without
@@ -1959,6 +2007,40 @@ def without_roll_days(returns, roll_days, min_days=100):
     ex = r[~r.index.normalize().isin(pd.DatetimeIndex(roll_days).normalize())]
     n = len(r) - len(ex)
     return ex, n, (float(np.percentile(ex, 1) * 100) if n and len(ex) >= min_days else None)
+
+
+def brent_wti_spread(end):
+    """Brent minus WTI of the same delivery month, the month of Brent's front contract by the exchange rule (WTI
+    still trades it), from the monthly contracts of the shared downloads: dict(month, day, level, bz, cl), with the
+    front-month series' spread (BZ=F minus CL=F, whose delivery months can differ by one) for the history: `now`,
+    its percentile `pct` since `start` and the median `q4` of Oct to Dec 2025. None without both contracts. Rows
+    that are not yet a settlement (futures_row_state) are left out. On 18 Dec 2026: Feb-27 90.02 - 80.69 = 9.33
+    (2026-12 audits r/02, r/03, r/29)."""
+    end = pd.Timestamp(end)
+    bz, cl = shared_download("BZ=F", _DATA_START), shared_download("CL=F", _DATA_START)
+    if bz is None or cl is None or not len(bz) or not len(cl):
+        return None
+    day0 = min(bz.index.max(), cl.index.max(), end)
+    m = front_by_rule("BZ", day0)
+    if m is None:
+        return None
+    sb, sc = contract_symbol("BZ", m), contract_symbol("CL", m)
+    if sb not in bz or sc not in cl:
+        return None
+    both = pd.concat([bz[sb].rename("bz"), cl[sc].rename("cl")], axis=1).dropna()
+    both = both[(both.index <= end) & [futures_row_state(d) == 'close' for d in both.index]]
+    if both.empty:
+        return None
+    day = both.index[-1]
+    hist = (load_close("BZ=F", _DATA_START, day) - load_close("CL=F", _DATA_START, day)).dropna()
+    if len(hist) < 250:
+        return None
+    q = hist[(hist.index >= PREWAR_START) & (hist.index <= PREWAR_END)]
+    now = float(hist.iloc[-1])
+    return dict(month=pd.Timestamp(m), day=day, bz=float(both.iloc[-1]["bz"]), cl=float(both.iloc[-1]["cl"]),
+                level=float(both.iloc[-1]["bz"] - both.iloc[-1]["cl"]), now=now, now_day=hist.index[-1],
+                pct=float((hist < now).mean() * 100), start=hist.index[0],
+                q4=float(q.median()) if len(q) >= 40 and day > PREWAR_END else None)
 
 
 def value_ago(series, day, months=1):
@@ -1988,7 +2070,7 @@ def price_position(close, last_day=None, last=None):
                 lo_day=yr.idxmin(), ref=float(q.median()) if day > PREWAR_END and len(q) >= 40 else None)
 
 
-def price_position_line(pos, dec=2, level_name="the pre-war level"):
+def price_position_line(pos, dec=2, level_name="the Q4 2025 level"):
     """'Price: x% below the 12-month high (h, dd Mon yy), y% above the low (l, dd Mon yy), z% above the pre-war level
     (median close of Oct to Dec 2025, r).' `level_name` is the volatility heading's name for that quarter
     (vol_summary), so the page uses one name for it."""
@@ -2004,7 +2086,8 @@ def price_position_line(pos, dec=2, level_name="the pre-war level"):
              f"{_pct(pos['last'], pos['lo']):.0f}% above the low ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %Y})"]
     if pos['ref'] is not None:
         _w = _pct(pos['last'], pos['ref'])
-        _what = "median close" if "Oct to Dec 2025" in level_name else "median close of Oct to Dec 2025"
+        _what = ("median close" if "Oct to Dec 2025" in level_name or "Q4 2025" in level_name
+                 else "median close of Oct to Dec 2025")
         parts.append(f"{abs(_w):.0f}% {'above' if _w >= 0 else 'below'} {level_name} ({_what}, {pos['ref']:.{dec}f})")
     return f"Price on {pos['day']:%d %b}: " + ", ".join(parts) + "."
 
@@ -2159,7 +2242,7 @@ def returns_panel(start, end, carbon_short, carbon_ticker):
         if len(close) > 30:
             # WTI (CL=F) settled negative on 2020-04-20; percentage returns are
             # undefined across a sign change, so those observations are excluded.
-            returns[name] = simple_returns(close)
+            returns[name] = simple_returns(one_per_day(close))
     if len(returns) < 2:
         return None
     return pd.DataFrame(returns)
@@ -2644,7 +2727,10 @@ def forward_curve(root, n=12, today=None):
     last_day = trading_days[-1]
     cutoff = trading_days[-min(CURVE_FRESH_DAYS, len(trading_days))]
     df = df[df['Last trade'] >= cutoff]
-    df = df[~df['Delivery'].map(lambda d: contract_expired(root, d, last_day))]
+    # Expired by the latest data day or by today's New York date: from 1 Jan 2027 the curve's last data day is still
+    # 31 Dec, the last trading day of NY Harbor ULSD Jan-27, but that contract no longer trades (2026-12 audit r/32).
+    _as_of = max(pd.Timestamp(last_day).normalize(), new_york_today())
+    df = df[~df['Delivery'].map(lambda d: contract_expired(root, d, _as_of))]
     df = df.sort_values('Delivery').reset_index(drop=True)
     if len(df) > 1:
         # Safeguard for an expiry moved earlier by a holiday (see the docstring).
@@ -2675,6 +2761,17 @@ def forward_curve(root, n=12, today=None):
     df['Last hour'] = _last_hours(list(df['Contract']))
     df['Front since'] = _front_move_since(df)
     return df
+
+
+def first_month_against(front, second, back, tol=0.0005):
+    """'contango' or 'backwardation' when the first-month spread (front minus second contract) has the opposite sign
+    of the front-to-last spread and is at least `tol` of the front price, else ''. A label from the two ends alone can
+    hide the prompt end: on 18 Dec 2026 NY Harbor ULSD was backwardated over the year (Jan-27 3.3316, Dec-27
+    2.9358) while Feb-27 (3.3354) stood above Jan-27 (2026-12 audit r/38)."""
+    m1, fb = front - second, front - back
+    if abs(m1) < tol * abs(front) or m1 == 0 or fb == 0 or np.sign(m1) == np.sign(fb):
+        return ""
+    return "contango" if m1 < 0 else "backwardation"
 
 
 def curve_one_day(curve):
@@ -3030,10 +3127,18 @@ def book_panel_tickers(carbon_short, carbon_ticker):
     return panel_tickers(carbon_short, BOOK_EUR_LINE.get(carbon_ticker, carbon_ticker))
 
 
+def one_per_day(s):
+    """`s` with one row per date, the last: Yahoo can repeat its last row, and a repeated date stops every reindex
+    where the book combines series ("cannot reindex on an axis with duplicate labels", 2026-12 audit r/33). The
+    download itself is deduplicated in _download_batch on another branch; this guards the book's own joins."""
+    return s if s is None or s.index.is_unique else s[~s.index.duplicated(keep='last')]
+
+
 def eur_returns(close, kind, fx=None):
     """Daily euro P&L per euro of notional on the series' own trading days. `close` as load_close (stale repeats NaN,
     rows kept), `fx` the EUR/USD close. NaN where the return or a EUR/USD close of the day or the day before is
     missing."""
+    close, fx = one_per_day(close), one_per_day(fx)
     r = simple_returns(close)
     if kind == "eur":
         return r
@@ -3297,6 +3402,40 @@ def var_scale_to_pass(bt, conf=0.95, alpha=0.05):
     return float(ratio[max(ok)])
 
 
+def var_scale_to_count(bt, x, conf=0.95):
+    """The smallest factor by which every day's VaR in `bt` must be multiplied to leave at most `x` exceptions (the
+    (x+1)-th largest ratio of loss to VaR), or None. var_scale_to_pass gives the factor at which Kupiec stops
+    rejecting, which can still leave far more exceptions than expected (1.09 times: 19 against 12.5, 2026-12 audits
+    r/19, r/31); this one gives the factor that brings them down to the expected count."""
+    c = f"VaR{int(conf * 100)}"
+    if len(bt) == 0 or (bt[c] <= 0).any() or x < 0:
+        return None
+    ratio = np.sort((-bt["PnL"] / bt[c]).values)[::-1]
+    if int((ratio > 1).sum()) <= x or x >= len(ratio):
+        return None
+    return float(ratio[x])
+
+
+def kupiec_accepts(n, p, alpha=0.05):
+    """(lowest, highest) exception count in `n` days that Kupiec's test at level `alpha` accepts for probability `p`.
+    On 60 days at 5% it accepts 1 to 6: a count in that range says little either way (2026-12 audits r/18, r/25)."""
+    ok = [x for x in range(n + 1) if kupiec_pof(n, x, p)[1] >= alpha]
+    return (min(ok), max(ok)) if ok else (None, None)
+
+
+def roll_exceptions(bt, roll_days, col="Exc95", conf=0.95):
+    """Backtest exceptions that fall on contract roll days: dict(on_roll, n, x, p) with the count on roll days and the
+    backtest without those days (n days, x exceptions, Kupiec p-value), or None when no roll day is in the backtest."""
+    if roll_days is None or len(bt) == 0:
+        return None
+    on = bt.index.normalize().isin(pd.DatetimeIndex(roll_days).normalize())
+    if not on.any():
+        return None
+    rest = bt[~on]
+    x = int(rest[col].sum())
+    return dict(on_roll=int(bt[col][on].sum()), n=len(rest), x=x, p=kupiec_pof(len(rest), x, 1 - conf)[1])
+
+
 def legs_without_data(positions, available):
     """Positions held (non-zero) whose instrument has no data in the book panel: a limit verdict without them
     would judge a different book."""
@@ -3412,12 +3551,12 @@ def ten_day_moves(close, kind, fx=None, days=TEN_DAYS, max_span=TEN_DAY_SPAN):
     and above zero (and, for a USD series, every day has a EUR/USD close) and it spans at most `max_span` calendar
     days. Futures: sum of daily price changes converted at each day's EUR/USD, on the quantity of the first close.
     Funds and euro series: change of the euro value."""
-    p = close.astype(float)
+    p = one_per_day(close).astype(float)
     idx, P = p.index, p.values
     n = len(P)
     if n <= days:
         return pd.Series(dtype=float)
-    X = np.ones(n) if kind == "eur" else fx.reindex(idx).values.astype(float)
+    X = np.ones(n) if kind == "eur" else one_per_day(fx).reindex(idx).values.astype(float)
     ok = ~np.isnan(P) & ~np.isnan(X) & (np.nan_to_num(P, nan=-1.0) > 0)
     cum_ok = np.concatenate([[0], np.cumsum(ok)])
     s_i = np.arange(0, n - days)
@@ -3465,13 +3604,28 @@ def show_table(df):
     st.dataframe(df, width="stretch", column_config=table_config(df), placeholder="")
 
 
+RISE_FROM_PCTL = 10   # a [W] rise counts only from a start close above this percentile of the series' closes
+
+
 def ten_day_summary(close, kind, fx=None):
     """Worst 10-day rise and fall of one series with their end days, the daily volatility of its euro returns over
     the whole history, the standardised sizes k = |move| / (sigma x sqrt(10)), and the 99th and 1st percentiles of
-    the 10-day moves. None without 10-day moves."""
+    the 10-day moves. None without 10-day moves.
+
+    The worst rise counts only runs that start from a close above the RISE_FROM_PCTL-th percentile of the series'
+    positive closes: a rise in per cent from a depressed price (Brent +60.1% from 19.33 dollars on 21 Apr 2020)
+    is not a move of the same size at today's price (2026-12 audits r/29, r/30). `up_start` and `up_from` give the
+    start day and close of the worst rise, `up_floor` the percentile. When no run starts above it, all runs count."""
     mv = ten_day_moves(close, kind, fx)
     if mv.empty:
         return None
+    _c = close.astype(float)
+    _pos = _c.index.get_indexer(mv.index) - TEN_DAYS
+    _from = pd.Series(_c.values[_pos], index=mv.index)
+    _floor = float(np.percentile(_c[_c > 0].dropna(), RISE_FROM_PCTL))
+    _rise = mv[_from > _floor]
+    if _rise.empty:
+        _rise = mv
     er = eur_returns(close, kind, fx)
     sigma = float(er.std())
     sq = sigma * np.sqrt(TEN_DAYS)
@@ -3491,8 +3645,11 @@ def ten_day_summary(close, kind, fx=None):
         for d in nonpos:
             keep &= ~((np.asarray(starts) < np.datetime64(d)) & (np.asarray(sums.index) >= np.datetime64(d)))
         sums = sums[keep]
-    out = dict(up=float(mv.max()), up_end=mv.idxmax(), down=float(mv.min()), down_end=mv.idxmin(), sigma=sigma,
-               k_up=float(mv.max()) / sq, k_down=abs(float(mv.min())) / sq,
+    _ue = _rise.idxmax()
+    out = dict(up=float(_rise.max()), up_end=_ue, up_start=_c.index[_c.index.get_loc(_ue) - TEN_DAYS],
+               up_from=float(_from[_ue]), up_floor=_floor,
+               down=float(mv.min()), down_end=mv.idxmin(), sigma=sigma,
+               k_up=float(_rise.max()) / sq, k_down=abs(float(mv.min())) / sq,
                p99=float(np.percentile(mv, 99)), p1=float(np.percentile(mv, 1)),
                first=close.dropna().index[0], last=close.dropna().index[-1], n=len(mv),
                nonpos=nonpos)
@@ -3526,6 +3683,33 @@ def severity_shocks(summ, short, ref="Brent Crude Oil"):
     return out, capped
 
 
+def worst_joint_window(closes, kinds, fx, positions, core):
+    """The worst real 10-day window for the book's core legs moving together in the given directions (`core`: name ->
+    'up' or 'down'), with fixed quantities: on the trading days all core legs have a close, every run of 10 such
+    days (ten_day_moves) whose moves all have the given signs, and of those the one with the largest loss
+    sum(position x move). Each leg's own worst move can come from another year (TTF -57.6% to 21 Mar 2022, Brent
+    +60.1% to 5 May 2020): stacked, they size a move that never happened (2026-12 audit r/19). Returns dict(moves,
+    start, end, pnl, n) or None when no window has those signs."""
+    names = list(core)
+    if any(k not in closes or k not in positions for k in names):
+        return None
+    df = pd.concat({k: closes[k] for k in names}, axis=1).dropna()
+    df = df[(df > 0).all(axis=1)]
+    if len(df) <= TEN_DAYS:
+        return None
+    mv = pd.concat({k: ten_day_moves(df[k], kinds[k], fx) for k in names}, axis=1).dropna()
+    ok = np.ones(len(mv), bool)
+    for k, d in core.items():
+        ok &= (mv[k] > 0).values if d == "up" else (mv[k] < 0).values
+    mv = mv[ok]
+    if mv.empty:
+        return None
+    pnl = sum(positions[k] * mv[k] for k in names)
+    end = pnl.idxmin()
+    return dict(moves={k: float(mv.at[end, k]) for k in names}, end=end,
+                start=df.index[df.index.get_loc(end) - TEN_DAYS], pnl=float(pnl.min()), n=len(mv))
+
+
 def reverse_stress(cov, w, loss):
     """The most plausible scenario (smallest Mahalanobis distance under `cov`) in which the linear book `w` loses
     `loss`: r* = -loss x S w / (w' S w), distance d* = loss / sqrt(w' S w), P&L by leg w_i r*_i (sums to -loss)."""
@@ -3534,6 +3718,28 @@ def reverse_stress(cov, w, loss):
     var = float(w @ sw)
     r = -loss * sw / var
     return dict(r=r, d=loss / np.sqrt(var), pnl=w * r, sigma=np.sqrt(var), w=w, loss=loss)
+
+
+def reverse_pick(revs, names, summ):
+    """Which of several reverse stress moves (label -> reverse_stress dict, one per covariance) the page shows: the
+    one worse for the book, read as the move that stays nearest the data, i.e. whose largest ratio of a leg's move to
+    that leg's own worst 10-day move in the same direction (ten_day_summary) is smallest. A move that needs a price
+    below zero is never preferred. With the stress period's covariance alone, carbon rose as TTF fell 76%
+    (in 2021-22 gas rose as carbon fell); with the last 3 years' it falls 20% while TTF falls 72% (2026-12 audit
+    r/19). The first label wins a tie, and when no leg has a worst move to compare with."""
+    def score(rv):
+        if (np.asarray(rv["r"]) <= -1).any():
+            return np.inf
+        out = 0.0
+        for k, r in zip(names, rv["r"]):
+            s = (summ or {}).get(k)
+            if s:
+                w = s["down"] if r < 0 else s["up"]
+                if w:
+                    out = max(out, abs(r / w))
+        return out
+    labels = list(revs)
+    return min(labels, key=lambda k: (score(revs[k]), labels.index(k)))
 
 
 def joint_ten_day(rets, days=TEN_DAYS, max_span=TEN_DAY_SPAN):
@@ -3660,17 +3866,44 @@ def price_text(name, p):
     return f"{'-' if p < 0 else ''}{cur}{abs(p):,.2f}{unit}"
 
 
-def reverse_unreachable(names, rev):
-    """One sentence when the reverse stress move cannot happen with fixed quantities (a leg would fall by 100% or
-    more, a price at or below zero), else "". A long-only book smaller than the loss can never lose it."""
+def reverse_short_leg(names, rev):
+    """When the most plausible reverse stress move needs a price below zero, a book with a short leg can still lose the
+    limit: its largest short leg rising alone by loss / |position|, the other legs unchanged (WTI +10, Brent -10:
+    Brent +75% loses €7.5m, 2026-12 audit r/34). Returns reverse_stress's dict with that move (`alone` names the
+    leg, no distance), or None for a book without a short leg."""
+    w = np.asarray(rev["w"], float)
+    shorts = [i for i in range(len(w)) if w[i] < 0]
+    if not shorts:
+        return None
+    i = min(shorts, key=lambda j: w[j])
+    r = np.zeros(len(w))
+    r[i] = rev["loss"] / -w[i]
+    return dict(rev, r=r, pnl=w * r, alone=names[i], d=None)
+
+
+def reverse_unreachable(names, rev, summ=None):
+    """One or two sentences when the reverse stress move cannot happen with fixed quantities (a leg would fall by 100%
+    or more, a price at or below zero), else "". A long-only book smaller than the loss can never lose it. A book
+    with a short leg always can, by a large enough rise of that leg (reverse_short_leg): that move is given instead,
+    and whether it is beyond the leg's worst 10-day rise in the data (`summ`)."""
     w, loss = np.asarray(rev["w"], float), rev["loss"]
     if (w >= 0).all() and w.sum() < loss:
         return (f"The book is long only, €{w.sum() / 1e6:,.1f}m in all, so with fixed quantities no move loses the "
                 f"€{loss / 1e6:,.1f}m 10-day loss limit.")
     below = [k for k, r in zip(names, rev["r"]) if r <= -1]
     if below:
-        return (f"Along the most plausible direction, losing €{loss / 1e6:,.1f}m needs {', '.join(below)} to fall by "
-                "100% or more, which no price can do with fixed quantities.")
+        out = (f"Along the most plausible direction, losing €{loss / 1e6:,.1f}m needs {', '.join(below)} to fall by "
+               "100% or more, which no price can do with fixed quantities.")
+        alt = reverse_short_leg(names, rev)
+        if alt is not None:
+            k = alt["alone"]
+            r = float(alt["r"][names.index(k)])
+            out += f" The short {k} position loses it alone if {k} rises {pct(r)}, the other legs unchanged."
+            s = (summ or {}).get(k)
+            if s:
+                out += (f" That is beyond its worst 10-day rise in the data ({s['up']:+.1%})." if r > s["up"] else
+                        f" That is within its worst 10-day rise in the data ({s['up']:+.1%}).")
+        return out
     return ""
 
 
@@ -3693,7 +3926,7 @@ def reverse_rows(names, rev, prices, summ, as_of=None):
 
 def reverse_sentence(names, rev, prices=None, summ=None):
     """The reverse stress test in one or two sentences, led by the price level of the leg that loses most."""
-    out = reverse_unreachable(names, rev)
+    out = reverse_unreachable(names, rev, summ)
     if out:
         return out
     loss = rev["loss"]
@@ -3727,18 +3960,19 @@ def distance_contradicts(names, rev, summ):
     return bool(beyond_history(names, rev["r"], summ)) and rev.get("d99") is not None and rev["d"] < rev["d99"]
 
 
-def summary_lines(worst, n_left_out, loss_limit, placeholder, var_limit, rev, names, dmax, dmax_end, summ=None,
-                  prices=None):
-    """The three lines of the stress-test summary. `worst` is dict(name, type, horizon, pnl, days) or None,
-    `n_left_out` the historical scenarios left out, as a list of their names (named on the page) or a count, `rev`
-    is reverse_stress's dict for `names` or None, `summ` the ten_day_summary of each instrument (for
-    beyond_history), `prices` the last price of each leg (for the price levels of the reverse stress test)."""
+def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, dmax_end, summ=None, prices=None):
+    """The lines of the stress-test summary. `worst` is dict(name, type, horizon, pnl, days) or None, `n_left_out`
+    the historical scenarios left out, as a list of their names (named on the page) or a count, `rev` is
+    reverse_stress's dict for `names` or None, `summ` the ten_day_summary of each instrument (for beyond_history),
+    `prices` the last price of each leg (for the price levels of the reverse stress test). The worst 10-day loss is
+    compared with the 10-day loss limit only, not with the 1-day VaR limit (2026-12 audits r/15, r/31, r/36). With
+    both a worst scenario and a reverse stress move, a last line says how the two fit together."""
     lines = []
     left = list(n_left_out) if isinstance(n_left_out, (list, tuple)) else None
     n_left = len(left) if left is not None else n_left_out
     if worst is not None:
         line = (f"Worst scenario on this page: {worst['name']} ({worst['type']}, {worst['horizon']}), book P&L "
-                f"{eur_m(worst['pnl'])}, {max(-worst['pnl'], 0) / var_limit:.1f}x the VaR 95% limit (1-day).")
+                f"{eur_m(worst['pnl'])}.")
         if n_left:
             line += (f" {n_left} historical scenario{'s are' if n_left != 1 else ' is'} left out because a "
                      "held position has no data in the window" + (f": {', '.join(left)}" if left else "") + ".")
@@ -3751,6 +3985,17 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, var_limit, rev, na
         lines.append(line)
     if rev is not None:
         lines.append(reverse_sentence(names, rev, prices, summ))
+        if worst is not None and not reverse_unreachable(names, rev) and summ:
+            over = bool(beyond_history(names, rev["r"], summ))
+            above = -worst["pnl"] > loss_limit
+            lines.append(
+                ("So the limit is lost only with the scenario's combination of moves. Along the legs' usual "
+                 "co-movement it takes a move larger than any in the data." if above and over else
+                 "Both agree: moves of a size the data has seen can lose the limit." if above else
+                 "Both agree: no scenario loses the limit, and the reverse test needs a move larger than any in "
+                 "the data." if over else
+                 "The scenarios stay within the limit, but the reverse test reaches it with moves the data has "
+                 "seen, combined in a way no scenario covers."))
     return lines
 
 
@@ -3798,7 +4043,7 @@ def _capped_moves(mv, core, shocks):
     return out
 
 
-def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, recent_rets=None):
+def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, recent_rets=None, joint=None):
     """Rows of the hypothetical-scenario table (spec 4.4 and 4.5). `shocks` from severity_shocks, `stress_rets` the
     euro daily returns of the stress period (all instruments, not NaN-aligned), `recent_rets` the same for the
     last 3 years, `positions` the euro notionals.
@@ -3810,7 +4055,12 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
     keeps the one worse for the book (`cov`: 'stress' or 'recent'): the stress period alone can give signs
     against common sense (in 2021-22 gas rose as carbon fell). A narrative whose instruments have fewer than
     MIN_STRESS_ROWS returns in the stress period is not computed, and left out when none of those is held. Each
-    row: dict(name, type, moves = name -> (move, tag), pnl, missing, cov)."""
+    row: dict(name, type, moves = name -> (move, tag), pnl, missing, cov).
+
+    The TTF and Brent narrative ("Gas falls as oil rises") moves its two core legs by one real window, `joint`
+    (worst_joint_window: name -> move), tagged 'J'; its row also carries `bound`, the P&L with each core leg at its
+    own worst move, a bound only, since those moves come from different years. Without `joint` the row is not
+    computed."""
     held = [k for k, v in positions.items() if v]
     rows = []
     for k in held:
@@ -3830,9 +4080,13 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
                 rows.append(dict(name=nar["name"], type="narrative", moves={}, pnl=None, missing=short_cols,
                                  cov=None))
             continue
+        stacked = None
         if nar.get("own"):
-            core = {k: _own(shocks[k])[0 if d == "down" else 1] for k, d in nar["core"].items()}
-            core_tags = {k: "W" for k in core}
+            if not joint or any(k not in joint for k in nar["core"]):
+                continue
+            core = {k: float(joint[k]) for k in nar["core"]}
+            core_tags = {k: "J" for k in core}
+            stacked = {k: _own(shocks[k])[0 if d == "down" else 1] for k, d in nar["core"].items()}
         else:
             core = {k: shocks[k][d][0] for k, d in nar["core"].items()}
             core_tags = {k: shocks[k][d][1] for k, d in nar["core"].items()}
@@ -3843,11 +4097,16 @@ def hypothetical_rows(shocks, stress_rets, positions, carbon_short, carbon_ok, r
             blk = rets[needed].dropna()
             if label == "recent" and len(blk) < MIN_STRESS_ROWS:
                 continue
-            mv = conditional_moves(blk.cov().values * TEN_DAYS, needed, core)
+            cov10 = blk.cov().values * TEN_DAYS
+            mv = conditional_moves(cov10, needed, core)
             moves = {k: (core[k], core_tags[k]) for k in core}
             moves.update(_capped_moves(mv, core, shocks))
             pnl = sum(positions[k] * moves[k][0] for k in held)
             if best is None or pnl < best["pnl"]:
                 best = dict(name=nar["name"], type="narrative", moves=moves, pnl=pnl, missing=[], cov=label)
+                if stacked is not None:
+                    sm = dict(_capped_moves(conditional_moves(cov10, needed, stacked), stacked, shocks),
+                              **{k: (v, "W") for k, v in stacked.items()})
+                    best["bound"] = sum(positions[k] * sm[k][0] for k in held)
         rows.append(best)
     return rows

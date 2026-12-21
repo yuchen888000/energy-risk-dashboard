@@ -50,7 +50,19 @@ CARBON_TICKER = ctx.carbon["ticker"]
 CARBON_LABEL = ctx.carbon["label"]
 CARBON_SHORT = ctx.carbon["short"]
 CARBON_NOTE = ctx.carbon["note"]
+# EU Carbon ETC is read from its euro line (CARB.MI, the same ETC on Borsa Italiana), as the book does: the USD line
+# (CARB.L) mixes EUR/USD into every move and had no trade on 17 of the last 30 days to 18 Dec 2026, against 2 for
+# CARB.MI (2026-12 audits r/05, r/10, r/25, r/31). A proxy fund keeps its own line.
+_EUR_LINE = ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']
+if _EUR_LINE:
+    commodity = dict(commodity, ticker=common.eur_line(commodity['ticker']), unit="EUR")
+    selected_commodity = f"{CARBON_SHORT} ({commodity['ticker']}, EUR)"
+# The same euro line when carbon is the comparison series (the TTF page): one carbon price on the whole page.
+compare_ticker = common.eur_line(ctx.compare_ticker) if ctx.compare_ticker == CARBON_TICKER else ctx.compare_ticker
+if compare_ticker != ctx.compare_ticker:
+    compare_label = f"{CARBON_SHORT} ({compare_ticker}, EUR)"
 ANNUAL = common.ANNUAL
+_PLANT_EFF = 0.50   # the Power page's central gas plant efficiency, HHV (views/power.py EFFICIENCY)
 with st.sidebar.expander("Methodology: Risk page"):
     st.markdown("""
     - **30-Day Rolling Volatility**: equal-weighted standard deviation of simple daily returns
@@ -59,24 +71,24 @@ with st.sidebar.expander("Methodology: Risk page"):
     - **Rolling Correlation**: Pearson correlation of daily returns with the comparison asset over 30 days.
       Gaps in the volatility and correlation lines are periods without usable prices, left blank.
     - **Cross-Commodity Matrix** (in the book's diversification section): 4×4 correlation heatmap of the book's
-      instruments (full period vs the last 30 trading days, at least 20 with all four returns). Diesel and copper
-      are not in the book: on their pages the book sections open with a toggle.
+      instruments (full period vs the last 30 trading days, at least 20 with all four returns). On the page of a
+      commodity the book does not hold (diesel, or a position of 0) the book sections open with a toggle.
     - **Value at Risk (VaR)**: 95% and 99% historical VaR and 97.5% Expected Shortfall
       from the last 250 trading days, with the full-period figures alongside. Quantiles use
       linear interpolation between the two nearest days; ES averages the days at or below
       the 2.5% quantile.
     - **Backtest now**: the summary at the top also counts the VaR 95% exceptions of the last 60 days (3 expected)
-      and calls them too many or too few only when Kupiec's test on those 60 days rejects at 5%.
+      and calls them too many or too few only when Kupiec's test on those 60 days rejects at 5%. It accepts 1 to 6,
+      so a count in that range is too few days to tell.
     - **GARCH(1,1) Forecast**: Student-t GARCH; daily volatility forecast for each of the next
       10 days, and the 10-day holding-period volatility.
     - **Volatility references**: two references that do not roll with the market: the multiple of
-      the pre-war level (median 30-day volatility of Oct to Dec 2025, the last full quarter before the war; for an end
-      date before the strikes, and for copper, the page names it by its months) and the percentile among every
-      30-day volatility since the start of the data (2017; TTF from Oct 2017; EU Carbon ETC from Sep 2021). No Normal / Elevated /
-      Extreme label: there is no industry-standard cut-off for one.
+      the Q4 2025 level (median 30-day volatility of Oct to Dec 2025, the last full quarter before the Iran war) and
+      the percentile among every 30-day volatility since the start of the data (2017; TTF from Oct 2017; EU Carbon
+      ETC from Sep 2021). No Normal / Elevated / Extreme label: there is no industry-standard cut-off for one.
     - **Positions & Limits**: a book of positions in euros. Brent and WTI P&L is converted at each day's
-      EUR/USD close. EU Carbon ETC is taken from its euro line (CARB.MI). A carbon proxy fund is converted
-      in full at EUR/USD.
+      EUR/USD close. EU Carbon ETC is taken from its euro line (CARB.MI), as on the carbon page. A carbon proxy
+      fund is converted in full at EUR/USD.
     - **Diversification check**: the book's parametric VaR with the last 30 days' correlations against the
       last 250 days', with thresholds from up to the book's own last 750 trading days.
     - **Stress-period VaR and ES**: today's positions on the 250 trading days since the start of the data (at most
@@ -86,48 +98,72 @@ with st.sidebar.expander("Methodology: Risk page"):
       (the 2008 Lehman collapse, the 2020 Covid and oil price war, Russia's invasion of Ukraine, the August 2022
       gas peak, the 2026 Iran war, the 2026 US-Iran ceasefire).
     - **Hypothetical scenarios and reverse stress test**: 10-day moves sized from the worst 10-day move in the data
-      ([W]); for an instrument with a short history, the larger of that and Brent's severity in standard deviations
-      ([B]); other legs of a narrative scenario at their conditional mean ([C]) under the stress-period or the
-      last-3-years covariance, whichever is worse for the book, capped at [W]. The reverse stress test gives the
-      fixed-quantity price move that would lose the 10-day loss limit, each leg compared with the instrument's own worst
-      10-day move.
+      ([W]; a rise counts only from a start price above the instrument's 10th percentile); for an instrument with a
+      short history, the larger of that and Brent's severity in standard deviations ([B]); "Gas falls as oil rises"
+      from the worst real 10 days with TTF down and Brent up ([J]); other legs of a narrative scenario at their
+      conditional mean ([C]) under the stress-period or the last-3-years covariance, whichever is worse for the
+      book, capped at [W]. The reverse stress test gives the fixed-quantity price move whose loss equals the 10-day
+      loss limit, under the covariance whose move stays nearer each leg's worst 10-day move.
     """)
 
 st.title("Market Risk")
 st.markdown(f"Analysing **{selected_commodity}** vs {compare_label}")
 # What the carbon series is, in one line; the full note is in the tooltip.
-if ctx.is_carbon:
-    st.caption("Every figure on this page is for the ETC's USD share price, not for EUA futures in €/tCO2.",
-               help=f"**{CARBON_LABEL}**: {CARBON_NOTE}")
+if _EUR_LINE:
+    st.caption(f"An ETC share price in euros ({commodity['ticker']}, Borsa Italiana), not EUA futures in €/tCO2. The "
+               f"USD line ({CARBON_TICKER}) appears only where the book's VaR is given before conversion.",
+               help=f"**{CARBON_LABEL}**: {CARBON_NOTE} This page uses the same ETC's euro line, "
+                    f"{commodity['ticker']}, so its moves carry no EUR/USD.")
+elif ctx.is_carbon or compare_ticker == CARBON_TICKER:
+    # A fallback benchmark (KRBN, ICLN): its own note, which says what it is (2026-12 audit r/33).
+    common.fold_caption(f"Carbon benchmark: **{CARBON_LABEL}**. {CARBON_NOTE}", fold=False)
 elif ctx.compare_ticker == CARBON_TICKER:
-    st.caption(f"Carbon benchmark: **{CARBON_LABEL}**, an ETC share price in USD that tracks ICE EUA futures.",
-               help=CARBON_NOTE)
+    st.caption(f"Carbon benchmark: **{compare_label}**, an ETC share price on its euro line that tracks ICE EUA "
+               "futures.", help=CARBON_NOTE + f" This page uses the same ETC's euro line, {compare_ticker}.")
 
-if "TTF=F" in (commodity['ticker'], ctx.compare_ticker):
+if "TTF=F" in (commodity['ticker'], compare_ticker):
     common.show_saved_copy_note(start_date)
-core = common.compute_core(commodity['ticker'], ctx.compare_ticker, start_date, end_date)
+core = common.compute_core(commodity['ticker'], compare_ticker, start_date, end_date)
 if core is None:
-    st.warning("Please select a longer time range (at least 30 days of data required).")
+    # The real reason (common.series_status): a failed download is not a range that is too short (r/33).
+    _cst = common.series_status(commodity['ticker'], start_date, end_date)
+    st.warning(f"No figures for {selected_commodity}: {common.status_reason(_cst)}."
+               if _cst['state'] in ('failed', 'after', 'before') else
+               f"No figures for {selected_commodity}: only {_cst['rows']} prices from {start_date:%d %b %Y} to "
+               f"{end_date:%d %b %Y}, and at least 30 days are needed."
+               + (" The range is longer, so the download came back short: try again later."
+                  if (pd.Timestamp(end_date) - pd.Timestamp(start_date)).days > 60 else " Choose a longer range."))
     st.stop()
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 # The page's answer, written at the top from the figures computed below (VaR, backtest, GARCH): filled after the
 # single-commodity backtest, before the book, which can stop the page.
 _brief_box = st.container(border=True)
 _hdr = common.show_price_header(core, commodity['ticker'], selected_commodity, commodity['unit'], end_date, start_date)
-# Where the price sits: 12-month high and low and the pre-war level, the reference the volatility heading uses.
+# Where the price sits: 12-month high and low and the Q4 2025 level, the reference the volatility heading uses.
 if _hdr:
-    _pos = common.price_position(core['df_analysis']['Price'], _hdr['day'], _hdr['last'])
-    _lvl = common.vol_summary(core, past_end=end_date < common.berlin_today()).get('level_name', "the pre-war level")
+    # The 12-month high and low over the 12 months to the price's day whatever the start date (r/34): the prices from
+    # a year before, or from the start date when that is earlier (the Q4 2025 level needs its quarter).
+    _pos_from = min(pd.Timestamp(start_date), pd.Timestamp(_hdr['day']) - pd.DateOffset(years=1, days=7))
+    _pos_px = common.load_close(commodity['ticker'], _pos_from.date(), end_date)
+    _pos = common.price_position(_pos_px if _pos_px.notna().sum() >= 2 else core['df_analysis']['Price'],
+                                 _hdr['day'], _hdr['last'])
+    _pos_first = _pos_px.dropna().index.min() if _pos_px.notna().any() else None
+    _pos_hi = ("its 12-month high" if _pos_first is None or _pos_first <= pd.Timestamp(_hdr['day'])
+               - pd.DateOffset(years=1) + pd.Timedelta(days=7) else f"its high since {_pos_first:%b %Y}")
+    _lvl = common.vol_summary(core, past_end=end_date < common.berlin_today()).get('level_name', common.Q4_LEVEL)
     common.fold_caption(common.price_position_line(_pos, common.PRICE_DECIMALS.get(commodity['ticker'], 2), _lvl),
                         fold=False)
 else:
-    _pos = None
+    _pos, _pos_hi = None, "its 12-month high"
 if not ctx.is_carbon and not core['has_compare']:
-    common.fold_caption(f"{compare_label} has limited coverage over the selected range, "
-               "widen the date window for a fuller comparison.")
+    _cmp_st = common.series_status(compare_ticker, start_date, end_date)
+    common.fold_caption(f"No comparison with {compare_label}: {common.status_reason(_cmp_st)}."
+                        if _cmp_st['state'] != 'ok' else
+                        f"{compare_label} has limited coverage over the selected range, "
+                        "widen the date window for a fuller comparison.")
 
 _stale = [(n, a, b) for n, t in ((selected_commodity, commodity['ticker']),
-                                   (compare_label, ctx.compare_ticker))
+                                   (compare_label, compare_ticker))
           for a, b in common.stale_periods(t, start_date, end_date)]
 if _stale:
     common.fold_caption("Excluded stale prices (5+ identical closes in a row, treated as missing, no return "
@@ -197,7 +233,15 @@ _oil = {**{d: macro_events[d] for d in _OIL_EVENTS},
         "2020-03-09": "Saudi price war after OPEC+ talks fail (6 Mar)",
         "2020-04-20": "WTI settles at -37.63",
         "2026-03-02": "IRGC official: Hormuz closed; Qatar halts LNG",
-        "2026-09-08": "US strikes Iranian tankers; Saudi pipeline hit 10 Sep"}
+        "2026-09-08": "US strikes Iranian tankers; Saudi pipeline hit 10 Sep",
+        # After the US midterms of 3 Nov, traders priced an end to the Iran war; Trump told the FT the US had no
+        # immediate plans to strike Iran (Honolulu Star-Advertiser, 4 Nov 2026, Brent -8.9% intraday; Oilprice.com,
+        # 4 Nov 2026, Brent -8.6% at 13:06 ET). Two contemporaneous sources (2026-12 audit r/22).
+        "2026-11-04": "After US midterms, bets on an end to the Iran war",
+        # Drone and mine attacks on tankers off Basra, Ras al-Khafji and in the Strait of Hormuz on 16 Dec; Brent
+        # settled +3.62% at 86.18 (Nation Thailand, 17 Dec 2026). Iran hit at least eight tankers in 24 hours, most
+        # on 16 Dec (Al Jazeera, 17 Dec 2026). Two contemporaneous sources (2026-12 audits r/03, r/38).
+        "2026-12-16": "Iran attacks at least eight Gulf tankers (to 17 Dec)"}
 group_events = {
     "oil": _oil,
     "diesel": {**_oil,
@@ -236,7 +280,7 @@ fig, ax = plt.subplots(figsize=(14, 5))
 _px_all = common.load_close(commodity['ticker'], start_date, end_date).dropna()
 _px_line = common.break_gaps(_px_all if len(_px_all) >= len(df_analysis['Price'].dropna())
                              else df_analysis['Price'])
-_cmp_line = common.break_gaps(common.load_close(ctx.compare_ticker, start_date, end_date))
+_cmp_line = common.break_gaps(common.load_close(compare_ticker, start_date, end_date))
 # Diesel is drawn in $/barrel (x 42 gallons) on Brent's axis: two axes scaled apart would make the lines cross where
 # nothing happens, and on one axis the gap between them is the crack spread below.
 _px_scale, _px_unit = ((common.GALLONS_PER_BARREL, "$/barrel") if commodity['ticker'] == "HO=F"
@@ -298,6 +342,7 @@ if not _past_end and commodity['ticker'] in common.CURVE_ROOTS and core['rolls']
                             f"{common.contract_expiry(_root, _fd):%d %b}.")
 
 # ─── Section 2a: Diesel crack spread (diesel only) ───
+_cr_brief = None   # the crack line of the answer at the top
 if commodity['ticker'] == "HO=F":
     st.subheader("Diesel Crack Spread")
     # Each leg is the front month by the exchange rule: when its series has moved early to the next contract (BZ=F
@@ -319,12 +364,15 @@ if commodity['ticker'] == "HO=F":
         _cr_state = common.futures_row_state(_cr_day)
         _cr_show = _crack_all[(_crack_all.index >= pd.Timestamp(start_date))]
         # Days a leg's series can splice two contracts (an expiring contract's last day, the switch the day after).
-        _cr_roll = common.crack_roll_days(_cr_show.index)
+        # Only those with a move larger than 95% of the other days' moves are marked (common.large_roll_moves).
+        _cr_roll = common.large_roll_moves(_cr_show, common.crack_roll_days(_cr_show.index))
         fig_cr, ax_cr = plt.subplots(figsize=(14, 3.2))
         ax_cr.plot(_cr_show.index, _cr_show.values, color=commodity['color'], linewidth=1.2)
-        ax_cr.scatter(_cr_roll, _cr_show.loc[_cr_roll].values, s=7, color='black', zorder=3,
-                      label="A leg's last trading day or roll day: the move can be the gap between two contracts")
-        ax_cr.legend(fontsize=8, loc='upper left')
+        if len(_cr_roll):
+            ax_cr.scatter(_cr_roll, _cr_show.loc[_cr_roll].values, s=10, color='black', zorder=3,
+                          label="Roll day with a move larger than on 95% of other days: can be the gap between "
+                                "two contracts")
+            ax_cr.legend(fontsize=8, loc='upper left')
         ax_cr.axhline(0, color='gray', linewidth=0.6)
         ax_cr.set_ylabel("$/barrel")
         ax_cr.set_title("NY Harbor diesel minus Brent futures, $/barrel")
@@ -333,14 +381,14 @@ if commodity['ticker'] == "HO=F":
         # Direction against a month ago and against Oct to Dec 2025, the quarter the volatility heading uses.
         _cr_ago = common.value_ago(_crack_all, _cr_day)
         _cr_q = _crack_all[(_crack_all.index >= common.PREWAR_START) & (_crack_all.index <= common.PREWAR_END)]
-        _cr_lvl = _vs.get("level_name", "the pre-war level").removeprefix("the ")
+        _cr_lvl = _vs.get("level_name", common.Q4_LEVEL).removeprefix("the ")
         _ho_m = common.front_by_rule("HO", _cr_day)
         _bz_m = common.front_by_rule("BZ", _cr_day)
         st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
                     + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
                     + (f", diesel {_ho_m:%b-%y} against Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
                     + (f" · a month ago {_cr_ago[1]:.2f} ({_cr_ago[0]:%d %b})" if _cr_ago else "")
-                    + (f" · {_cr_lvl} {_cr_q.median():.2f} (Oct to Dec 2025 median)"
+                    + (f" · {_cr_lvl} {_cr_q.median():.2f} (median)"
                        if len(_cr_q) >= 40 and _cr_day > common.PREWAR_END else "")
                     + f" · last 12 months {_cr_12m.min():.2f} to {_cr_12m.max():.2f} · "
                     f"{_cr_rank} since {_crack_all.index[0]:%b %Y}")
@@ -353,8 +401,17 @@ if commodity['ticker'] == "HO=F":
                                "the front contract's own close is used" if _fixed else "")
                             + ". A US crack, not the ICE gasoil crack, the European benchmark, and not a refinery "
                             "margin. Black dots: a leg's last trading day or the day after, when its series moves to "
-                            "the next contract; the move on those days can be the gap between two contracts, not the "
-                            "market (31 Mar 2026: Brent May 26 expired at 118.35, June 103.97).")
+                            "the next contract, marked only when the move is larger than on 95% of the other days. "
+                            "The move on those days can be the gap between two contracts, not the market (31 Mar "
+                            "2026: Brent May-26 expired at 118.35, Jun-26 103.97).")
+        # For the answer at the top: the crack now and a month ago, and how much of diesel's move over the month it
+        # explains (diesel x 42 = crack + Brent on every day both have a close; 2026-12 audits r/04, r/23, r/29, r/30).
+        if _cr_ago:
+            _d42 = (_ho_all * common.GALLONS_PER_BARREL).reindex(_crack_all.index)
+            _bz_c = _bz_all.reindex(_crack_all.index)
+            _cr_brief = dict(now=_cr_now, ago=_cr_ago[1], ago_day=_cr_ago[0],
+                             d_diesel=float(_d42.loc[_cr_day] - _d42.loc[_cr_ago[0]]),
+                             d_crack=_cr_now - _cr_ago[1], d_brent=float(_bz_c.loc[_cr_day] - _bz_c.loc[_cr_ago[0]]))
 
 # ─── Section 2b: Forward Curve ───
 _MIN_CONTRACTS = 3
@@ -486,13 +543,36 @@ else:
                     elif _hollow:
                         col_fc.caption("Hollow points included.")
                 else:
+                    # One plain sentence, not "n/a" with "2 of the 2" (2026-12 audit r/32): either the season has
+                    # too few months left to trade, or Yahoo Finance lacks some of them.
                     _months = ", ".join(f"{d:%b-%y}" for d in curve.loc[curve['Season'] == key, 'Delivery'])
-                    col_fc.metric(f"{_asof_pfx}{key} average", "n/a",
-                                  help=f"Only {n_season} of the {_open_months(key)} monthly contracts still trading {'is' if n_season == 1 else 'are'} on Yahoo "
-                                       f"Finance ({_months}); an average needs at least {_MIN_SEASON}.")
-            if winter is not None and summer is not None and _season_ok.get(winter) and _season_ok.get(summer):
-                fc4.metric(f"{winter} − {summer}",
-                           f"{seasons.loc[winter, 'Price'] - seasons.loc[summer, 'Price']:+.2f} {curve_unit}",
+                    _open = _open_months(key)
+                    col_fc.caption(f"No {key} average: "
+                                   + (f"only {n_season} of its months still {'trades' if n_season == 1 else 'trade'} "
+                                      if n_season >= _open else
+                                      f"Yahoo Finance has {n_season} of its {_open} months still trading ")
+                                   + f"({_months}), and an average needs {_MIN_SEASON}.")
+            # Jan minus May, one number for the storage-refill spread even when a season has too few contracts for
+            # an average (18 Dec 2026: May-27 the only summer contract; 2026-12 audits r/01, r/23).
+            _dm = pd.to_datetime(curve['Delivery']).dt.month
+            _jan = curve[_dm == 1].head(1)
+            _may = (curve[(_dm == 5)
+                          & (curve['Delivery'] > _jan['Delivery'].iloc[0])].head(1) if len(_jan) else _jan)
+            _ss = (f"{winter} − {summer}: {seasons.loc[winter, 'Price'] - seasons.loc[summer, 'Price']:+.2f} "
+                   "(season averages)"
+                   if winter is not None and summer is not None and _season_ok.get(winter) and _season_ok.get(summer)
+                   else "")
+            if len(_jan) and len(_may):
+                _jm = _jan.iloc[0]['Price'] - _may.iloc[0]['Price']
+                fc4.metric(f"{_asof_pfx}{_jan.iloc[0]['Delivery']:%b-%y} − {_may.iloc[0]['Delivery']:%b-%y}",
+                           f"{_jm:+.2f} {curve_unit}",
+                           help="The January contract minus the May contract after it: a winter month against a month "
+                                "in which storage is refilled."
+                                + (f" May's price: {_may.iloc[0]['Note']}." if _may.iloc[0].get('Note') else ""))
+                if _ss:
+                    fc4.caption(_ss)
+            elif _ss:
+                fc4.metric(_ss.split(":")[0], _ss.split(": ")[1].split(" (")[0] + f" {curve_unit}",
                            help="Average winter contract minus average summer contract: the seasonal premium.")
             else:
                 fc4.caption(f"No winter-summer spread: a season needs at least {_MIN_SEASON} contracts.")
@@ -524,9 +604,20 @@ else:
                 curve_shape, shape_color = "Backwardation", "darkorange"
             back_label = "12th month" if n_curve == 12 else f"month {n_curve} (furthest available)"
 
-            fc1, fc2, fc3 = st.columns(3)
+            # Brent minus WTI of the same delivery month, on the Brent and WTI pages (2026-12 audits r/02, r/03, r/29).
+            _bw = common.brent_wti_spread(end_date) if commodity['ticker'] in ("BZ=F", "CL=F") else None
+            fc1, fc2, fc3, fc4 = st.columns(4)
             fc1.markdown(f"<h3 style='color:{shape_color}; margin-top:0'>{curve_shape}</h3>",
                          unsafe_allow_html=True)
+            # The two ends can hide the prompt end: say when the first month points the other way (r/38).
+            _m1_way = (common.first_month_against(front['Price'], curve.iloc[1]['Price'], back['Price'])
+                       if n_curve >= 3 else "")
+            if _m1_way:
+                _sec = curve.iloc[1]
+                fc1.caption(f"Over the {n_curve} months shown. The first month is in {_m1_way}: "
+                            f"{front['Delivery']:%b-%y} {front['Price']:.{_dec}f}, {_sec['Delivery']:%b-%y} "
+                            f"{_sec['Price']:.{_dec}f}.")
+                curve_shape = f"{curve_shape} over {n_curve} months, {_m1_way} in the first"
             _left = (common.exchange_busday_count(curve_root, last_trade + pd.Timedelta(days=1),
                                                   _expiry + pd.Timedelta(days=1))
                      if _expiry is not None else None)
@@ -569,6 +660,15 @@ else:
                              f"{curve['Ago day'].iloc[0]:%d %b}, same two contracts: {_ago_sp:+.{_dec}f}")
             if _cap3:
                 fc3.caption("; ".join(_cap3))
+            if _bw is not None:
+                fc4.metric(f"Brent − WTI, {_bw['month']:%b-%y} contracts ({_bw['day']:%d %b})",
+                           f"{_bw['level']:+.2f} {curve_unit}",
+                           help=f"Brent {_bw['bz']:.2f} minus WTI {_bw['cl']:.2f}, the same delivery month (Brent's "
+                                "front month by the exchange rule), closes of the same day. The history uses the "
+                                "front-month series (BZ=F minus CL=F), whose delivery months can differ by one.")
+                fc4.caption(f"Front-month series: {_bw['now']:+.2f}, {common._ordinal(min(max(_bw['pct'], 1), 99))} "
+                            f"percentile since {_bw['start']:%b %Y}"
+                            + (f"; Q4 2025 level {_bw['q4']:+.2f} (median)" if _bw['q4'] is not None else ""))
             ax_fc.scatter(labels_fc, curve['Price'], color=commodity['color'], s=30, zorder=2)
             shape_note = (
                 "Contango: later deliveries cost more than the front month (spread negative). "
@@ -633,14 +733,14 @@ st.markdown(f"<div style='font-size:1.9rem; font-weight:600; opacity:0.85; line-
             f"<div style='font-size:1.25rem; font-weight:500; opacity:0.85; margin:0.2rem 0 0.6rem'>"
             f"{_vs['headline2']}</div>", unsafe_allow_html=True)
 _last_px = df_analysis['Price'].dropna().index.max()
-_cmp_own = common.load_close(ctx.compare_ticker, start_date, end_date).dropna()
+_cmp_own = common.load_close(compare_ticker, start_date, end_date).dropna()
 _last_cmp = _cmp_own.index.max() if len(_cmp_own) else None   # its own last price, not the last day both have
 # TTF=F follows the NYMEX trading calendar, as BZ=F does: when Brent already has a price for a later day and
 # TTF=F does not, Yahoo's TTF row for that day is late, not a holiday. Only Brent rows dated before today's New
 # York date count (common.ttf_row_late): after New York midnight Yahoo opens today's BZ=F row for the evening session.
 _ttf_late = ""
 if not _past_end:
-    for _n, _t, _d in ((selected_commodity, commodity['ticker'], _last_px), (compare_label, ctx.compare_ticker, _last_cmp)):
+    for _n, _t, _d in ((selected_commodity, commodity['ticker'], _last_px), (compare_label, compare_ticker, _last_cmp)):
         if _t == "TTF=F" and _d is not None:
             _bz = common.load_close("BZ=F", (_d - pd.Timedelta(days=7)).date(), common.berlin_today())
             _late_day = common.ttf_row_late(_d, _bz)
@@ -652,7 +752,7 @@ if not _past_end:
 # the book's P&L), phrased for that series.
 _cmp_value_note = ""
 if _last_cmp is not None:
-    _cn = common.last_value_note(ctx.compare_ticker, end_date, _last_cmp)
+    _cn = common.last_value_note(compare_ticker, end_date, _last_cmp)
     if _cn.startswith(" The last value") and ("may" in _cn or "latest price" in _cn):
         _cmp_value_note = f" For {compare_label}, the last value" + _cn[len(" The last value"):]
 _last_note = common.last_value_note(commodity['ticker'], end_date, _last_px)
@@ -666,7 +766,7 @@ _data_full = (f"Data up to {_last_px:%d %b %Y} for {selected_commodity}"
               # Only the figures the page shows: no multiple when there is no reference quarter yet.
               + (lambda _f: " The " + ", ".join(_f[:-1]) + " and " + _f[-1])(
                   ["volatility", "percentile"]
-                  + ([f"multiple of {_vs.get('level_name', 'the pre-war level')}"] if _vs.get('has_multiple') else [])
+                  + ([f"multiple of {_vs.get('level_name', common.Q4_LEVEL)}"] if _vs.get('has_multiple') else [])
                   + ["VaR"] + (["the roll check"] if commodity['ticker'] in common.CURVE_ROOTS else []))
               + " all come from one download of the series, computed together.")
 # On the page: the dates, what kind of price the last one is (in a few words; the full sentence is in the details)
@@ -679,7 +779,7 @@ _kind = ("the last value is a live price, not a settlement" if "latest price" in
 _cmp_kind = ("a live price" if "latest price" in _cmp_value_note else
              "may not yet be the settlement" if "may not yet be the settlement" in _cmp_value_note else
              "may be an intraday London price" if "London session" in _cmp_value_note else "")
-_kinds = [k for k in (_kind, (f"for {ctx.compare_label.split(' (')[0]}"
+_kinds = [k for k in (_kind, (f"for {compare_label.split(' (')[0]}"
                               + (f", {_last_cmp:%d %b}" if _last_cmp is not None and _last_cmp != _last_px else "")
                               + f", {_cmp_kind}") if _cmp_kind else "") if k]
 # The data date only when it says something the price header does not: a live or unsettled value, a late TTF row, or
@@ -711,9 +811,16 @@ mc2.metric("Average Volatility (30-day)", common.fmt_vol(avg_vol),
            help=f"Average 30-day volatility over the selected period ({_vol_series.index.min():%d %b %Y} to "
                 f"{_vol_series.index.max():%d %b %Y}).")
 if len(_corr_pairs):
+    # Two oil futures: the roll days of either leg are left out (common.corr_roll_days); say so, or a reader's own
+    # figure on all common days differs (Brent-WTI 0.89 against 0.94, 2026-12 audits r/02, r/27).
+    _cr_out = common.corr_roll_days(commodity['ticker'], compare_ticker, df_analysis['Price'].dropna().index,
+                                    _cmp_own.index)
+    _cr_out = len(_cr_out[(_cr_out >= _corr_pairs.index.min()) & (_cr_out <= _corr_pairs.index.max())])
     mc3.metric(f"Correlation vs {_partner}", f"{overall_corr:.2f}",
                help=f"Pearson correlation of daily returns, {_corr_pairs.index.min():%d %b %Y} to "
-                    f"{_corr_pairs.index.max():%d %b %Y} ({len(_corr_pairs):,} common days).")
+                    f"{_corr_pairs.index.max():%d %b %Y} ({len(_corr_pairs):,} common days)."
+                    + (f" The contract roll days of either leg ({_cr_out}) are left out: on those days one series "
+                       "switches contract and its return includes the gap between two contracts." if _cr_out else ""))
     _corr_note = f"Since {_corr_pairs.index.min():%b %Y}"
     if _corr_now is not None:
         _corr_note += f"; last 30 days: **{_corr_now:.2f}**"
@@ -793,12 +900,15 @@ if garch is not None:
     _jump = (f"Day 1 is {common.fmt_vol(_d1)}: it reacts to the latest return of the series "
              f"({common.series_return_phrase(commodity['ticker'], start_date, core.get('rolls'), _px)}). "
              if abs(_d1 / current_cond_vol - 1) >= 0.03 else "")
-    _drift_note = _lr is not None and abs(_d10 / current_cond_vol - 1) >= 0.05 and (_lr > current_cond_vol) == _up
+    # The drift sentence only when the whole path, from now and from day 1, moves towards the long-run level
+    # (common.garch_drift_explains). Otherwise day 1 moved first, and the path from there is said in one clause.
+    _drift_note = common.garch_drift_explains(current_cond_vol, _d1, _d10, _lr)
     if _jump and not _drift_note:
-        common.fold_caption(_jump.strip())
-    # Only when the path and the long-run level point the same way (a large last shock can lift day 1
-    # above a long-run level that is lower, and then the drift is not the whole story).
-    if _lr is not None and abs(_d10 / current_cond_vol - 1) >= 0.05 and (_lr > current_cond_vol) == _up:
+        _after = ("" if _lr is None or not garch.get('garch_long_run_ok') or abs(_d10 / _d1 - 1) < 0.005 else
+                  f" From there it {'rises' if _d10 > _d1 else 'falls'} towards the model's long-run level, "
+                  f"{common.fmt_vol(_lr)}, and is {common.fmt_vol(_d10)} on day 10.")
+        common.fold_caption(_jump.strip() + _after)
+    if _drift_note:
         _fit_from, _fit_to = returns_clean.index.min(), returns_clean.index.max()
         # The same event names as the volatility heading (common.vol_summary): the 2020 crash only for oil.
         _ev = []
@@ -893,7 +1003,7 @@ _n_tail = int((_recent_ret <= np.percentile(_recent_ret, 2.5)).sum())
 
 # Contract roll days of the series (Brent and NY Harbor ULSD): the first trading day after the front contract's last
 # trading day, when the continuous series moves to the next contract and that day's return includes the gap between
-# two contracts. They stay in the VaR; the VaR 99% without them is given beside it, and the max daily loss leads
+# two contracts. They stay in the VaR; the VaR and ES without them are on a line below, and the max daily loss leads
 # with the worst day that is not a roll day (Brent 01 Apr 2026: -14.52%, while WTI fell 1.24% that day).
 _roll_days, _roll_what = None, ""
 if commodity['ticker'] == "BZ=F":
@@ -921,9 +1031,13 @@ for _col, _name, _recent, _full, _help in (
     _col.metric(_name, f"{_recent:.2f}%",
                 help=f"Last {var_days} trading days, 1-day horizon. {_help} Quantiles use linear "
                      "interpolation between the two nearest days.")
-    _col.caption(f"{full_label}: **{_full:.2f}%**"
-                 + (f"; without the {_n_roll_in} roll days: **{_var99_ex:.2f}%**"
-                    if _col is vc2 and _var99_ex is not None else ""))
+    _col.caption(f"{full_label}: **{_full:.2f}%**")
+# The same three figures without the roll days, on a line of their own: next to the full-period figure the VaR 99%
+# without them read as a full-period figure (2026-12 audits r/15, r/18, r/27).
+if _var99_ex is not None:
+    _v95x, _v99x, _esx = common._var_es(_ex_roll)
+    st.caption(f"Last {var_days} trading days without the {_n_roll_in} roll days: VaR 95% **{_v95x:.2f}%**, "
+               f"VaR 99% **{_v99x:.2f}%**, ES 97.5% **{_esx:.2f}%**.")
 
 _raw_px = common.load_close(commodity['ticker'], start_date, end_date)
 _nonpos = _raw_px[_raw_px <= 0]
@@ -950,6 +1064,15 @@ vc4.caption(f"on {_head_day:%d %b %Y}{_event_of(_head_day)}"
             + (f"; roll day {_worst_recent_day:%d %b %Y}: **{_recent_ret.min() * 100:.2f}%**" if _roll_worst else "")
             + f"; {full_label}: **{returns_clean.min() * 100:.2f}%** on {_worst_full_day:%d %b %Y}"
               f"{_event_of(_worst_full_day)}")
+# The gas risk in the platform's margin terms (2026-12 audit r/40): a TTF move the size of the VaR 95% changes a gas
+# plant's fuel cost per MWh of power by price x move / efficiency (50% HHV, the Power page's central plant,
+# views/power.py EFFICIENCY). The Power page's own 1-in-20 move of the spread needs its power prices, not
+# downloaded here, so the page points to it.
+if commodity['ticker'] == "TTF=F" and _hdr:
+    st.caption(f"For a gas plant at {_PLANT_EFF:.0%} efficiency (HHV), a TTF move of {abs(var_95):.2f}% (the VaR "
+               f"95%) at {_hdr['last']:.2f} €/MWh changes the fuel cost by about "
+               f"{abs(var_95) / 100 * _hdr['last'] / _PLANT_EFF:.2f} €/MWh of power. The Power page gives the 1-in-20 "
+               "move of the spark spread itself, which also carries the power price.")
 _var_notes = []
 _var_notes.append(f"Expected Shortfall (ES) 97.5% is the average return on the days at or below the 2.5% quantile "
            f"({_n_tail} of the last {var_days} days): the average loss in the worst 2.5% of days. The Basel Committee "
@@ -959,8 +1082,8 @@ _var_notes.append(f"Expected Shortfall (ES) 97.5% is the average return on the d
 if _roll_days is not None:
     _var_notes.append(f"Roll days: on {_roll_what}, part or all of the move can be the price gap between two "
                       f"contracts, not a real loss. The {_n_roll_in} in the last {var_days} days stay in the VaR and "
-                      "ES; the VaR 99% without them is beside it, and the max daily loss leads with the worst day that "
-                      "is not one.")
+                      "ES; the figures without them are on the line under the tiles, and the max daily loss leads "
+                      "with the worst day that is not one.")
 _brent_roll_days = common.brent_roll_days
 
 
@@ -1066,11 +1189,25 @@ if len(_bt) >= 100:
                       "available; widen the date range.")
     # Whether the VaR holds now, not only over the year: the exceptions of the last 60 days (2026-12 audit r/28).
     _x60 = int(_bt['Exc95'].tail(60).sum()) if _n >= 60 else None
+    # Exceptions on contract roll days, where part of the move can be the gap between two contracts: Brent and
+    # diesel by the roll days above, WTI and TTF by the exchange rule (the day after the front contract's last
+    # trading day). Without them diesel's backtest passes (2026-12 audit r/18).
+    _bt_rolls = (_roll_days if _roll_days is not None else
+                 pd.DatetimeIndex(sorted(d for d, (_m, _e) in common.rule_roll_days(
+                     common.CURVE_ROOTS[commodity['ticker']][0], _bt.index).items() if d > _e.normalize()))
+                 if commodity['ticker'] in ("CL=F", "TTF=F") else None)
+    _rx = common.roll_exceptions(_bt, _bt_rolls)
+    _rx_txt = ("" if _rx is None else
+               f" {_rx['on_roll']} of the {_rows[0]['Exceptions']} VaR 95% exceptions "
+               + ("falls on a roll day" if _rx['on_roll'] == 1 else "fall on roll days")
+               + (f"; without those days {_rx['x']} in {_rx['n']}, Kupiec "
+                  + ("rejects." if _rx['p'] < 0.05 else "does not reject.") if _rx['on_roll'] else "."))
     st.write(f"**Last {_n} trading days ({_bt.index.min():%d %b %Y} to {_bt.index.max():%d %b %Y}):** " + _zone_txt
-             + "".join(f" VaR {row['VaR level']} was beaten {row['Exceptions']} times against {row['Expected']} "
+             + "".join(f" VaR {row['VaR level']} was breached {row['Exceptions']} times against {row['Expected']} "
                        f"expected ({row['Exceptions'] / row['Expected']:.1f}x, Kupiec rejects)"
                        + _cluster_phrase(_bt, 'Exc95' if row['VaR level'] == '95%' else 'Exc99') + "."
                        for row in _rows if row['_p'] < 0.05 and row['Exceptions'] > row['Expected'])
+             + _rx_txt
              + (f" Last 60 days: {_x60} exceptions at 95%, 3 expected." if _x60 is not None else ""))
     st.dataframe(pd.DataFrame(_rows).drop(columns='_p').set_index('VaR level'), width="stretch")
     _folded("How the backtest works", f"Each day's VaR is estimated only from the {var_days} trading days before it (no look-ahead) "
@@ -1096,47 +1233,64 @@ def _brief():
         if _hm.get('ret_5') is not None and not _hm.get('roll_5'):
             _bits.append(f"{_hm['ret_5']:+.2f}% over 5 days")
         if _pos is not None:
-            _bits.append(f"{(1 - _pos['last'] / _pos['hi']) * 100:.0f}% below its 12-month high"
-                         if _pos['last'] < _pos['hi'] else "at its 12-month high")
+            _bits.append(f"{(1 - _pos['last'] / _pos['hi']) * 100:.0f}% below {_pos_hi}"
+                         if _pos['last'] < _pos['hi'] else f"at {_pos_hi}")
         out.append(f"**{selected_commodity}: {_hdr['last']:.{common.PRICE_DECIMALS.get(commodity['ticker'], 2)}f} "
                    f"{_u} on {_hdr['day']:%d %b}**" + (" (" + ", ".join(_bits) + ")" if _bits else "") + ".")
+    if _cr_brief:
+        # Diesel x 42 = crack + Brent, so the month's move splits exactly into the two.
+        out.append(f"The crack spread is {_cr_brief['now']:.2f} $/barrel, against {_cr_brief['ago']:.2f} on "
+                   f"{_cr_brief['ago_day']:%d %b}. Over that month diesel moved {_cr_brief['d_diesel']:+.2f} $/barrel: "
+                   f"{_cr_brief['d_crack']:+.2f} from the crack and {_cr_brief['d_brent']:+.2f} from Brent.")
     if latest_vol is not None:
+        # Two references, each said plainly as above or below (the average since 2020 is left out: the 2020 and 2022
+        # crises lift it above most days, 2026-12 audits r/02, r/12, r/17).
         _c = _vs.get('ctx')
-        _refs = []
-        if _c is not None and _c.get('prewar_ratio') is not None:
-            _refs.append(f"{_c['prewar_ratio']:.2f}x {_vs.get('level_name', 'the pre-war level')}")
+        _r = _c.get('prewar_ratio') if _c is not None else None
+        _q4 = ("" if _r is None else
+               f", {'above' if _r >= 1.1 else 'close to' if _r >= 0.9 else 'below'} the Q4 2025 level ({_r:.2f}x; the "
+               "median of Oct to Dec 2025" + (", before the Iran war" if pd.Timestamp(core['vol_asof']) >= common._STRIKES else "") + ")")
+        out.append(f"30-day volatility is {latest_vol * ANNUAL:.0f}% annualised{_q4}.")
         if _c is not None:
-            _refs.append(("the highest" if _c['top_all'] else f"{common._ordinal(_c['p_all'])} percentile")
-                         + f" since {_c['all_start']:%b %Y}")
-        if len(_vol_series):
-            _refs.append(f"against an average of {avg_vol * ANNUAL:.0f}% since {_vol_series.index.min():%b %Y}")
-        out.append(f"30-day volatility is {latest_vol * ANNUAL:.0f}% annualised"
-                   + (": " + ", ".join(_refs) if _refs else "") + ".")
-    out.append(f"A long position loses more than {abs(var_95):.2f}% on 1 day in 20 (VaR 95%, last {var_days} days); "
-               f"the worst 2.5% of days average {es_975:.2f}% (ES 97.5%).")
+            out.append(f"Since {_c['all_start']:%b %Y} it is "
+                       + (f"the highest of every 30-day figure." if _c['top_all'] else
+                          f"{'above' if _c['p_all'] > 55 else 'below' if _c['p_all'] < 45 else 'at about'} the "
+                          f"median of every 30-day figure ({common._ordinal(_c['p_all'])} percentile)."))
+    out.append(f"A long position loses more than {abs(var_95):.2f}% on 1 day in 20 (VaR 95%, last {var_days} days). "
+               f"The worst 2.5% of days average a loss of {abs(es_975):.2f}% (ES 97.5%).")
     if len(_bt) >= 100:
         _r95 = _rows[0]
-        _t = (f"Over the last {_n} days the VaR 95% was beaten {_r95['Exceptions']} times against "
+        _t = (f"Over the last {_n} days the VaR 95% was breached {_r95['Exceptions']} times against "
               f"{_r95['Expected']} expected ("
               + ("Kupiec rejects)" + (_cluster_phrase(_bt, 'Exc95') if _r95['Exceptions'] > _r95['Expected'] else "")
                  if _r95['_p'] < 0.05 else "Kupiec does not reject)") + ".")
+        if _rx is not None and _rx['on_roll'] and (_rx['p'] < 0.05) != (_r95['_p'] < 0.05):
+            _t += (f" Without the {_rx['on_roll']} on contract roll days, Kupiec "
+                   + ("rejects." if _rx['p'] < 0.05 else "does not reject."))
         if _x60 is not None:
-            # Kupiec on the last 60 days decides the verdict; the counts are given either way.
+            # Kupiec on the last 60 days decides the verdict; within the range it accepts, 60 days cannot tell.
             _p60 = common.kupiec_pof(60, _x60, 0.05)[1]
-            _t += (f" In the last 60 days: {_x60} times against 3 expected, "
+            _lo, _hi = common.kupiec_accepts(60, 0.05)
+            _t += (f" In the last 60 days: {_x60} against 3 expected, "
                    + ("too many: the VaR understates the risk now." if _p60 < 0.05 and _x60 > 3 else
                       "fewer than expected: the VaR is cautious now." if _p60 < 0.05 else
-                      "in line with the model, so the VaR holds at present."))
+                      f"too few days to tell (Kupiec accepts {_lo} to {_hi})."))
         if _zone:
-            _t += f" VaR 99%: Basel {_zone.lower()} zone ({_rows[1]['Exceptions']} exceptions)."
+            _c99 = _cluster_phrase(_bt, 'Exc99')
+            _c99 = (re.sub(r"^, \d+ of them in", ", all in", _c99)
+                    if _c99.startswith(f", {_rows[1]['Exceptions']} of them") else _c99)
+            _t += f" VaR 99%: Basel {_zone.lower()} zone ({_rows[1]['Exceptions']} exceptions{_c99})."
         out.append(_t)
     return " ".join(out)
 
 
 with _brief_box:
     st.markdown(_brief())
-    if common.watch_line(commodity['ticker']):
-        common.fold_caption(common.watch_line(commodity['ticker']), fold=False)
+    # The book's answer, filled once the book is computed below (it can stop the page).
+    _book_slot = st.empty()
+    # Today's facts to watch, not for a past end date (as on the Market page).
+    if not _past_end and common.watch_line(ctx.commodity['ticker']):
+        common.fold_caption(common.watch_line(ctx.commodity['ticker']), fold=False)
 
 # ─── Section 5a: Positions & Limits ───
 
@@ -1190,14 +1344,19 @@ _CARBON_START_TXT = "EU Carbon ETC has none before 2 Sep 2021" if CARBON_OK else
 _BOOK_TICKERS = common.book_panel_tickers(CARBON_SHORT, CARBON_TICKER)
 _KINDS = {k: common.quote_kind(t) for k, t in _BOOK_TICKERS.items()}
 
-# The book holds TTF, WTI, Brent and carbon. For a commodity outside it the book sections answer a different question,
-# so they are shown on request; they are the last sections of the page, so the page stops here otherwise.
-if commodity['ticker'] not in common.panel_tickers(CARBON_SHORT, CARBON_TICKER).values():
-    if not st.toggle(f"Show the book of positions ({', '.join(_BOOK_TICKERS)}). {selected_commodity} is not in it.",
+# The book holds TTF, WTI, Brent and carbon. For a commodity outside it, or held at 0 (WTI by default), the book
+# sections answer a different question, so they are shown on request; they are the last sections of the page, so the
+# page stops here otherwise (2026-12 audits r/02, r/12).
+_defaults = {"TTF Natural Gas": 10.0, "WTI Crude Oil": 0.0, "Brent Crude Oil": -5.0, CARBON_SHORT: 3.0}
+_leg = next((k for k, t in _BOOK_TICKERS.items() if t == commodity['ticker']), None)
+if _leg is None or st.session_state.get(f"pos_{_leg}", _defaults.get(_leg, 0.0)) == 0:
+    if not st.toggle(f"Show the book of positions ({', '.join(_BOOK_TICKERS)}). {selected_commodity} is "
+                     + ("not in it." if _leg is None else "not held in it (position 0)."),
                      value=False, key="show_book"):
         st.stop()
 
 st.subheader("The Book: Positions & Limits")
+_leg_slot = st.empty()   # one line on this page's leg, filled once the book's P&L is known
 
 book_panel = common.book_returns_panel(start_date, end_date, CARBON_SHORT, CARBON_TICKER)
 _LOOKBACK = 250   # days of history behind each VaR estimate
@@ -1212,10 +1371,15 @@ _stress_panel = None
 _metrics_ok = False
 
 if book_panel is None:
-    st.info("Not enough multi-commodity data to compute position risk.")
+    # Name the series that are missing (EUR/USD or the legs), and stop: the sections below are all the book's.
+    _miss = [f"{n} ({common.status_reason(common.series_status(t, start_date, end_date)) or 'too few prices'})"
+             for n, t in list(_BOOK_TICKERS.items()) + [("EUR/USD", common.FX_TICKER)]
+             if common.load_close(t, start_date, end_date).notna().sum() < 30]
+    st.warning("No book figures: the book needs EUR/USD and at least two of its series. Missing: "
+               + (", ".join(_miss) if _miss else "no single series, but they did not combine") + ".")
+    st.stop()
 else:
     st.write("**Positions** (€m notional, positive = long, negative = short):")
-    _defaults = {"TTF Natural Gas": 10.0, "WTI Crude Oil": 0.0, "Brent Crude Oil": -5.0, CARBON_SHORT: 3.0}
     # One input for every leg of the book, also one without data in the range: a held leg must not drop out of the
     # book unseen (fault-injection audit r2/43).
     _legs = list(_BOOK_TICKERS)
@@ -1236,8 +1400,8 @@ else:
     if _example:
         common.fold_caption(
             "Example values, not a desk's: the " + " and ".join(", ".join(_example).rsplit(", ", 1)) + "."
-            + (f" {selected_commodity} is at 0, so it is not in the book."
-               if selected_commodity in positions_m and positions_m[selected_commodity] == 0 else ""), fold=False)
+            + (f" {_leg} is at 0, so it is not in the book."
+               if _leg in positions_m and positions_m[_leg] == 0 else ""), fold=False)
 
     positions = {k: v * 1e6 for k, v in positions_m.items() if v != 0}
     _no_data = common.legs_without_data(positions, book_panel.columns)
@@ -1314,6 +1478,17 @@ else:
         _legs_pnl = book_returns.iloc[-1] * pd.Series(positions)
         _exc = _bt_lim['Exc95'] if len(_bt_lim) else pd.Series(dtype=bool)
         _scale = common.var_scale_to_pass(_bt_lim) if _r95 is not None else None
+        # The factor at which Kupiec stops rejecting can still leave far more exceptions than expected, so the factor
+        # that brings them down to the expected count is given with it (2026-12 audits r/19, r/31).
+        _x_ok = int((-_bt_lim['PnL'] > _scale * _bt_lim['VaR95']).sum()) if _scale is not None else None
+        _scale2 = (common.var_scale_to_count(_bt_lim, int(_r95['Expected'])) if _scale is not None else None)
+        # The last 20 days judged by the same test as the last 60 at the top (Kupiec at 5%).
+        _x20 = int(_exc.tail(20).sum()) if len(_exc) >= 60 else None
+        _p20 = common.kupiec_pof(20, _x20, 0.05)[1] if _x20 is not None else None
+        if _leg in positions:
+            _lv = positions[_leg]
+            _leg_slot.markdown(f"**{_leg} in this book:** {'long' if _lv > 0 else 'short'} €{abs(_lv) / 1e6:,.1f}m, "
+                               f"P&L {common.eur_m(float(_legs_pnl[_leg]))} on {_bk_end:%d %b %Y}.")
         common.fold_caption(
             f"Book P&L on {_bk_end:%d %b %Y}, the last day every position has a price: {common.eur_m(_pnl_last)}"
             + (" (" + ", ".join(f"{k} {common.eur_m(v)}" for k, v in _legs_pnl.items()) + ")"
@@ -1321,11 +1496,16 @@ else:
             + ((", beyond" if -_pnl_last > _prior_var else ", within")
                + f" the VaR 95% of the day before (€{_prior_var / 1e6:,.2f}m)." if _prior_var and _pnl_last < 0
                else ".")
-            + (f" Days beyond VaR 95%: {int(_exc.tail(20).sum())} of the last 20 (1 expected), "
-               f"{int(_exc.tail(60).sum())} of the last 60 (3 expected)." if len(_exc) >= 60 else "")
+            + (f" Days beyond VaR 95%: {_x20} of the last 20 (1 expected, "
+               + ("too many by Kupiec at 5%: the VaR is too low lately" if _p20 < 0.05 and _x20 > 1 else
+                  "not enough to reject by Kupiec at 5%")
+               + f"), {int(_exc.tail(60).sum())} of the last 60 (3 expected)." if _x20 is not None else "")
             + (f" The backtest below rejects this VaR 95% ({_r95['Exceptions']} exceptions, "
-               f"{_r95['Expected']} expected in {len(_bt_lim)} days). It passes at {_scale:.2f} times the VaR "
-               f"(€{_scale * book_var95 / 1e6:,.2f}m), which uses {_scale * usage:.0%} of the limit."
+               f"{_r95['Expected']} expected in {len(_bt_lim)} days). Kupiec stops rejecting at {_scale:.2f} times "
+               f"the VaR (€{_scale * book_var95 / 1e6:,.2f}m, {_scale * usage:.0%} of the limit), which still leaves "
+               f"{_x_ok} exceptions."
+               + (f" At {_scale2:.2f} times (€{_scale2 * book_var95 / 1e6:,.2f}m, {_scale2 * usage:.0%} of the limit) "
+                  f"they fall to {int(_r95['Expected'])}, about the {_r95['Expected']} expected." if _scale2 is not None else "")
                if _scale is not None else ""),
             fold=False)
 
@@ -1344,9 +1524,11 @@ else:
         exc99 = rows[1]['Exceptions']
         zone = common.basel_zone(exc99, n_bt)
         if zone is not None:
-            zone_color = {'Green': 'green', 'Yellow': 'orange', 'Red': 'red'}[zone]
-            st.markdown(f"<h4 style='color:{zone_color}'>Basel traffic light: {zone} "
-                        f"({exc99} exceptions at 99% over {n_bt} days)</h4>", unsafe_allow_html=True)
+            # Plain text, no traffic-light colour, as for the single commodity: a large green heading read as "the
+            # VaR is fine" next to a 95% row the same table rejects (2026-12 audit r/35).
+            st.write(f"Basel traffic light: {zone.lower()} ({exc99} exceptions at 99% over {n_bt} days)."
+                     + "".join(f" VaR {r['VaR level']}: {r['Exceptions']} exceptions against {r['Expected']} "
+                               "expected, Kupiec rejects." for r in rows if r['_p'] < 0.05))
         else:
             common.fold_caption(f"Basel traffic light not shown: it is defined for 250 backtest days and only {n_bt} are "
                        "available. Widen the date range.")
@@ -1386,6 +1568,113 @@ else:
             "yellow 5 to 9, red 10 or more exceptions at 99% over 250 days."
         )
 
+
+        # ── Stress period (after Basel MAR33.7): defined here, before the diversification check, the scenarios
+        # and the reverse stress test use it (2026-12 audits r/01, r/15, r/25) ──
+        st.subheader("Stress Period")
+        st.write(f"The {common.STRESS_WINDOW} trading days (about 12 months) in which today's positions have the largest "
+                 "ES 97.5%.")
+        if _sp is None:
+            common.fold_caption(f"No stress period: since {common.STRESS_FROM:%b %Y} there is no run of {common.STRESS_WINDOW} "
+                       "days on which every instrument held has a return within "
+                       f"{common.STRESS_MAX_SPAN} calendar days.")
+        else:
+            # 4-3: the same explanation as the single-commodity VaR when ES 97.5% is below VaR 99%, in the tooltip.
+            _es_txt = (" " + _es_below_var99(_sp['n_tail'], common.STRESS_WINDOW)
+                       if _sp['es975'] < _sp['var99'] else "")
+            sc1, sc2, sc3 = st.columns(3)
+            for _c, _lab, _s, _now in ((sc1, "Stress VaR 95% (1-day)", _sp['var95'], book_var95),
+                                        (sc2, "Stress VaR 99% (1-day)", _sp['var99'], book_var99),
+                                        (sc3, "Stress ES 97.5% (1-day)", _sp['es975'], book_es975)):
+                _c.metric(_lab, f"€{_s / 1e6:,.2f}m",
+                          help=f"Same measure as above, on the stress period's {common.STRESS_WINDOW} days instead "
+                               f"of the last {len(recent)}." + (_es_txt if _c is sc3 else ""))
+                _c.caption(f"{_s / _now:.2f}x the last {len(recent)} days (€{_now / 1e6:,.2f}m)" if _now > 0 else "")
+            _tie_txt = (f" The ES is the same in {_sp['ties']} windows ending {_sp['first_tie_end']:%d %b %Y} to "
+                        f"{_sp['end']:%d %b %Y}, because ES 97.5% over 250 days depends only on the worst 7 days "
+                        "and these windows all contain them. The latest is shown." if _sp['ties'] > 1 else "")
+            # 3-1: VaR 95% depends on the 13th and 14th worst days, so it can differ across the tied windows.
+            _v95_lo, _v95_hi = (f"€{_v / 1e6:,.2f}m" for _v in _sp['var95_ties'])
+            if _sp['ties'] > 1 and _v95_lo != _v95_hi:
+                _tie_txt += f" VaR 95% ranges {_v95_lo} to {_v95_hi} across these windows."
+            # 1-1: a held instrument with a zero or negative close anywhere in the search range (WTI on 20 Apr
+            # 2020): those days and the next have no percentage return, so they are not in the book P&L and the
+            # search never sees them. Their P&L is given as the price change on a fixed quantity (the quantity
+            # bought at the last positive close, as in the scenario replay below), in euros, and compared with the
+            # stress ES. Found from the prices, nothing hard-coded; the returns themselves are not changed.
+            _nonpos_txt = ""
+            _fx_stress = common.one_per_day(common.load_close(common.FX_TICKER, common.STRESS_FROM, end_date).dropna())
+            for _k, _v in positions.items():
+                _px = common.one_per_day(common.load_close(_BOOK_TICKERS[_k], common.STRESS_FROM, end_date).dropna())
+                _vals = _px.values
+                _i = 1
+                while _i < len(_vals):
+                    if _vals[_i] > 0 or _vals[_i - 1] <= 0:
+                        _i += 1
+                        continue
+                    # A run of zero or negative closes from _i; the day after the run has no return either.
+                    _j = _i
+                    while _j < len(_vals) and _vals[_j] <= 0:
+                        _j += 1
+                    if _px.index[_i] < _sp['search_from']:
+                        _i = _j + 1
+                        continue
+                    _days = list(range(_i, min(_j + 1, len(_vals))))
+                    _qty = _v / _vals[_i - 1]
+                    if _KINDS[_k] == "eur":
+                        _pnl = [(_px.index[d], _qty * (_vals[d] - _vals[d - 1])) for d in _days]
+                    else:
+                        # USD future: the quantity is set from the euro notional at the base day's EUR/USD, and
+                        # each day's USD price change is converted at that day's EUR/USD (the last close on or
+                        # before it).
+                        # A day without a EUR/USD close is not converted on its own: its price change goes into
+                        # the next day with one (as in common.replay_fixed), nothing is carried forward.
+                        _x = _fx_stress.reindex(_px.index)
+                        _pnl, _carry = [], 0.0
+                        for d in _days:
+                            _carry += _vals[d] - _vals[d - 1]
+                            if not pd.isna(_x.iloc[d]) and not pd.isna(_x.iloc[_i - 1]):
+                                _pnl.append((_px.index[d], _qty * _x.iloc[_i - 1] * _carry / _x.iloc[d]))
+                                _carry = 0.0
+                    _n_run = _j - _i
+                    _nonpos_txt += (f" {_k} settled at " + ", ".join(f"{_vals[d]:.2f} on {_px.index[d]:%d %b %Y}"
+                                                                    for d in range(_i, _j))
+                                    + f", from {_vals[_i - 1]:.2f} the day before: "
+                                    + _nonpos_why(_n_run, " of the book P&L and of the stress-period search")
+                                    + f". Holding the quantity bought at the {_px.index[_i - 1]:%d %b %Y} close of "
+                                    f"{_vals[_i - 1]:.2f}, as the scenario replay below does, the {_k} position "
+                                    "would have "
+                                    + " and ".join(f"{'made' if _p >= 0 else 'lost'} €{abs(_p) / 1e6:,.2f}m on "
+                                                   f"{_d:%d %b %Y}" for _d, _p in _pnl) + ".")
+                    _worse = [(_d, -_p) for _d, _p in _pnl if -_p > _sp['es975']]
+                    if _worse:
+                        _nonpos_txt += ((" The loss on " if len(_worse) == 1 else " The losses on ")
+                                        + " and ".join(f"{_d:%d %b %Y}" for _d, _ in _worse)
+                                        + (" is" if len(_worse) == 1 else " are each")
+                                        + f" larger than the stress ES 97.5% shown (€{_sp['es975'] / 1e6:,.2f}m): "
+                                        "counted this way, a window containing these days can have a larger ES than the stress "
+                                        "period shown.")
+                    _i = _j + 1
+            common.fold_caption(f"Stress period: **{_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}**"
+                       + (f" (the latest of {_sp['ties']} windows with the same ES)" if _sp['ties'] > 1 else "") + ".")
+            if _nonpos_txt.strip():
+                common.fold_caption("⚠️ " + _nonpos_txt.strip(), fold=False)
+            _folded("How the stress period is chosen",
+                f"Stress period: {_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}, searched from "
+                f"{_sp['search_from']:%b %Y} to {_sp['search_to']:%d %b %Y}: the {common.STRESS_WINDOW} trading "
+                f"days in which today's positions would have had the largest ES 97.5%, all days equally weighted. "
+                f"The {common.STRESS_WINDOW} days must fall within {common.STRESS_MAX_SPAN} calendar days (normally "
+                "they span 360 to 380). "
+                "As above, only days when every instrument held has a return are counted"
+                + (f" ({CARBON_SHORT} starts on 2 Sep 2021)" if CARBON_SHORT in positions else "")
+                + f".{_tie_txt} The stress period changes when the "
+                "positions change. Stress-period VaR and ES borrow the Basel method (bank capital rules): Basel "
+                "picks the 12 months of largest loss for the current portfolio, with a 10-day horizon and liquidity "
+                "scaling. Here the horizon is 1 day, as above. The search starts when every position in the book has prices: TTF=F starts on 23 Oct "
+                "2017, so a book with TTF cannot reach back to 2007 as Basel requires. A book of Brent or WTI alone is "
+                "searched from Jan 2017. For it, Brent and WTI were checked back to 2007 and 2000 (on 22 Oct 2026): "
+                "no 12-month period before 2017 was more volatile or had a larger loss for one unit long or short. The historical scenarios below reach back to 2008, but TTF has "
+                f"no data before 23 Oct 2017 and {_CARBON_START_TXT}: see the scenario table.")
 
         # ── Diversification check (spec section 2) ──
         st.write("**Diversification**")
@@ -1552,8 +1841,9 @@ _replay, _hypo, _rev, _summ, _shocks, _capped = {}, [], None, {}, {}, []
 _recent_from = None
 _closes, _fx_long, _daily_long = {}, None, None
 if positions:
-    _fx_long = common.load_close(common.FX_TICKER, common.LONG_FROM, end_date)
-    _closes = {k: common.long_close(t, end_date) for k, t in _BOOK_TICKERS.items()}
+    # One row per date (common.one_per_day): the replay and the 10-day moves join these series.
+    _fx_long = common.one_per_day(common.load_close(common.FX_TICKER, common.LONG_FROM, end_date))
+    _closes = {k: common.one_per_day(common.long_close(t, end_date)) for k, t in _BOOK_TICKERS.items()}
     _closes = {k: v for k, v in _closes.items() if v.notna().sum() > 30}
     _daily_long = pd.DataFrame({k: common.eur_returns(v, _KINDS[k], _fx_long) for k, v in _closes.items()})
     for sc in SCENARIOS:
@@ -1568,21 +1858,40 @@ if positions:
     if "Brent Crude Oil" in _summ:
         _shocks, _capped = common.severity_shocks(_summ, short=_SHORT_HISTORY)
     _w_held = {k: v for k, v in positions.items() if CARBON_OK or k != CARBON_SHORT}
+    _jw = None
     if _sp is not None and _shocks and _w_held:
         _sblk_all = _stress_panel.loc[_sp['start']:_sp['end']]
         # The conditional means are also computed on the last 3 years, and each row keeps the worse for the book.
         _recent_from = pd.Timestamp(end_date) - pd.DateOffset(years=3)
+        _recent_rets = _stress_panel.loc[_recent_from:]
+        # "Gas falls as oil rises" sized by the worst real 10 days with TTF and Brent moving that way together
+        # (common.worst_joint_window; 2026-12 audit r/19).
+        _nar_j = next((n for n in common.narratives(CARBON_SHORT, CARBON_OK, list(_w_held), _w_held)
+                       if n.get("own")), None)
+        if _nar_j is not None:
+            _jw = common.worst_joint_window(_closes, {k: _KINDS[k] for k in _closes}, _fx_long, _w_held,
+                                            _nar_j["core"])
         _hypo = common.hypothetical_rows(_shocks, _sblk_all, _w_held, CARBON_SHORT, CARBON_OK,
-                                         recent_rets=_stress_panel.loc[_recent_from:])
+                                         recent_rets=_recent_rets, joint=_jw["moves"] if _jw else None)
         _names_rev = list(_w_held)
-        _blk_rev = _sblk_all[_names_rev].dropna()
-        if len(_blk_rev) >= common.MIN_STRESS_ROWS:
-            _cov10 = _blk_rev.cov().values * common.TEN_DAYS
-            _rev = common.reverse_stress(_cov10, np.array([_w_held[k] for k in _names_rev]), loss_limit)
+        _w_rev = np.array([_w_held[k] for k in _names_rev])
+        # The reverse stress move under both covariances, as for [C]; the page keeps the one worse for the book, the
+        # move that stays nearer each leg's own worst 10-day move (common.reverse_pick). The stress period alone let
+        # carbon rise as TTF fell (2026-12 audit r/19).
+        _rev_c = {}
+        for _lab, _rets in (("stress", _sblk_all), ("recent", _recent_rets)):
+            _b = _rets[_names_rev].dropna() if all(k in _rets for k in _names_rev) else pd.DataFrame()
+            if len(_b) >= common.MIN_STRESS_ROWS:
+                _rev_c[_lab] = (common.reverse_stress(_b.cov().values * common.TEN_DAYS, _w_rev, loss_limit),
+                                _b.cov().values * common.TEN_DAYS)
+        if _rev_c:
+            _rlab = common.reverse_pick({k: v[0] for k, v in _rev_c.items()}, _names_rev, _summ)
+            _rev, _cov10 = _rev_c[_rlab]
             _joint = common.joint_ten_day(_stress_panel[_names_rev])
             _dist = common.mahalanobis(_joint.values, _cov10)
             _rev.update(names=_names_rev, dmax=float(_dist.max()), dmax_end=_joint.index[int(_dist.argmax())],
-                        d99=float(np.percentile(_dist, 99)), n_joint=len(_dist), joint_from=_joint.index[0])
+                        d99=float(np.percentile(_dist, 99)), n_joint=len(_dist), joint_from=_joint.index[0],
+                        cov=_rlab)
             # Each leg's price on the book's last day, for the price levels of the reverse stress test.
             _rev_asof = book_returns.index[-1] if _metrics_ok else pd.Timestamp(end_date)
             _rev["prices"] = {k: float(_closes[k].loc[:_rev_asof].dropna().iloc[-1]) for k in _names_rev
@@ -1606,7 +1915,7 @@ if _metrics_ok:
         if _h["pnl"] is not None:
             _cands.append(dict(name=_h["name"], type=_h["type"], horizon="10 days", pnl=_h["pnl"], days=10))
     _worst = min(_cands, key=lambda c: c["pnl"]) if _cands else None
-    _lines = common.summary_lines(_worst, _left_out, loss_limit, _placeholder, var_limit_m * 1e6, _rev,
+    _lines = common.summary_lines(_worst, _left_out, loss_limit, _placeholder, _rev,
                                   _rev["names"] if _rev else [], _rev["dmax"] if _rev else 0,
                                   _rev["dmax_end"] if _rev else None, summ=_summ,
                                   prices=_rev["prices"] if _rev else None)
@@ -1614,6 +1923,21 @@ if _metrics_ok:
         with st.container(border=True):
             for _l in _lines:
                 st.write(_l)
+    # The book's answer in the box at the top: limit usage, whether its VaR holds, and the worst scenario against
+    # the 10-day loss limit (2026-12 audits r/01, r/12, r/15, r/36).
+    _bk = [f"**The book** ({'example positions' if _example and 'positions' in _example else 'positions below'}): "
+           f"VaR 95% €{book_var95 / 1e6:,.2f}m, {usage:.0%} of the €{var_limit_m:,.1f}m limit."]
+    if _r95 is not None:
+        _bk.append(("Its backtest rejects this VaR" if _r95['_p'] < 0.05 else "Its backtest does not reject this VaR")
+                   + f" ({_r95['Exceptions']} exceptions, {_r95['Expected']} expected)"
+                   + (f", and {_x20} of the last 20 days were beyond it (1 expected, "
+                      + ("too many by Kupiec at 5%)." if _p20 < 0.05 and _x20 > 1 else "not enough to reject).")
+                      if _x20 is not None else "."))
+    if _worst is not None:
+        _bk.append(f"Worst scenario: {_worst['name']}, {common.eur_m(_worst['pnl'])}, "
+                   + (f"{-_worst['pnl'] / loss_limit:.0%} of the €{loss_limit / 1e6:,.1f}m 10-day loss limit."
+                      if _worst['pnl'] < 0 else "a gain."))
+    _book_slot.markdown(" ".join(_bk))
 
 
 # ─── Section 5c: Hypothetical scenarios (10-day horizon) ───
@@ -1638,15 +1962,13 @@ else:
             _mv = h["moves"].get(k)
             _r[k] = f"{_mv[0]:+.1%} [{_mv[1]}]" if _mv else ""
         if h["pnl"] is None:
-            _r.update({"Book P&L (€m)": np.nan, "x VaR 95% limit (1-day)": "",
+            _r.update({"Book P&L (€m)": np.nan,
                        "% of 10-day loss limit": "not computed: too few days in the stress period for "
                        + ", ".join(m + ("" if positions.get(m) else " (not held, but the scenario moves it)")
                                    for m in h["missing"])})
         else:
             # A gain is written as one: 0.0 times the limit would read as no effect.
             _r.update({"Book P&L (€m)": round(h["pnl"] / 1e6, 2),
-                       "x VaR 95% limit (1-day)": ("gain" if h["pnl"] > 0 else
-                                                   f"{max(-h['pnl'], 0) / (var_limit_m * 1e6):.1f}"),
                        "% of 10-day loss limit": ("gain" if h["pnl"] > 0 else
                                                   f"{max(-h['pnl'], 0) / loss_limit:.0%}")})
         _tbl.append(_r)
@@ -1656,13 +1978,14 @@ else:
         if k not in _summ:
             continue
         _s1 = _summ[k]
-        _src.append(f"{k}: worst 10-day rise {_s1['up']:+.1%} ending {_s1['up_end']:%d %b %Y} and worst fall "
+        _src.append(f"{k}: worst 10-day rise {_s1['up']:+.1%} from {_s1['up_from']:,.2f} on {_s1['up_start']:%d %b %Y} "
+                    f"to {_s1['up_end']:%d %b %Y} (starts above {_s1['up_floor']:,.2f}, its 10th percentile) and worst fall "
                     f"{_s1['down']:+.1%} ending {_s1['down_end']:%d %b %Y}, since {_s1['first']:%d %b %Y}. 99th and 1st "
                     f"percentiles of its 10-day moves {_s1['p99']:+.1%} and {_s1['p1']:+.1%}")
     _ref = _summ.get("Brent Crude Oil")
     _brent_last = _ref["last"] if _ref else end_date
-    # The key to the tags and the scale caveat stay visible: without them the cells and the x VaR column cannot be
-    # read. The sizes and their sources go in the folded note under it.
+    # The key to the tags stays visible: without it the cells cannot be read. The sizes and their sources go in the
+    # folded note under it.
     # Which covariance each narrative row used: the stress period's or the last 3 years', whichever loses more.
     _by_cov = {c: [h["name"] for h in _hypo if h.get("cov") == c] for c in ("stress", "recent")}
     _and = lambda xs: " and ".join(", ".join(xs).rsplit(", ", 1))
@@ -1672,9 +1995,19 @@ else:
     _other = "recent" if _main == "stress" else "stress"
     _cov_txt = (f": {_labs[_main]}" + (f", except {_labs[_other]} for {_and(_by_cov[_other])}"
                                          if _by_cov[_other] else "")) if _by_cov[_main] else ""
+    # Where Brent's [W] rise starts, and the real window behind [J] with the stacked figure as a bound only
+    # (2026-12 audits r/19, r/29, r/30).
+    _bz_up = (f" Brent's rise runs from {_ref['up_from']:,.2f} on {_ref['up_start']:%d %b %Y}: a rise counts only from "
+              "a start above the instrument's 10th percentile." if _ref and any(
+                  "Brent Crude Oil" in h["moves"] and h["moves"]["Brent Crude Oil"][1] == "W"
+                  and h["moves"]["Brent Crude Oil"][0] > 0 for h in _hypo) else "")
+    _jrow = next((h for h in _hypo if h.get("bound") is not None), None)
+    _j_txt = (f" [J] TTF and Brent as in the worst real 10 days with gas down and oil up, to {_jw['end']:%d %b %Y}. "
+              f"Each at its own worst move would give {common.eur_m(_jrow['bound'])}, a bound only: those moves "
+              "never happened together." if _jrow is not None and _jw else "")
     st.caption("[W] worst 10-day move in the data. [B] severity borrowed from Brent. [C] conditional mean given the "
-               "core moves, cut to [W]. The x VaR limit column is a sense of scale only: a 1-day limit against 10-day "
-               "moves." + common._nonpos_note([k for k in positions if positions[k]], _summ),
+               "core moves, cut to [W]." + _bz_up + _j_txt
+               + common._nonpos_note([k for k in positions if positions[k]], _summ),
                help="[C]: conditional mean given the scenario's core moves, under the covariance worse for the book"
                     + _cov_txt + ", and cut to [W] where larger.")
     _sizes = (("[B]: " + f"{_ref['k_up']:.1f} (rises) and {_ref['k_down']:.1f} (falls) standard deviations "
@@ -1688,10 +2021,7 @@ else:
     _wti = _summ.get("WTI Crude Oil")
     _wti_txt = ""
     if _wti and "WTI Crude Oil" in _closes:
-        _wc = _closes["WTI Crude Oil"].dropna()
-        _wi = _wc.index.get_loc(_wti["up_end"])
-        _wti_txt = (f" WTI uses its own worst moves. Its largest 10-day rise ({_wti['up']:+.1%}) starts from the "
-                    f"{_wc.index[_wi - 10]:%d %b %Y} close of {_wc.iloc[_wi - 10]:.2f} dollars.")
+        _wti_txt = " WTI uses its own worst moves."
     _ttf_same = ""
     if _car and "TTF Natural Gas" in _closes:
         _tm = common.ten_day_moves(_closes["TTF Natural Gas"], "eur")
@@ -1702,7 +2032,9 @@ else:
         "own calendar is a 10-day move (overlapping runs, as MAR33.4 allows), counted only when all 11 closes "
         f"are present and above zero and the run spans at most {common.TEN_DAY_SPAN} calendar days. The moves are in euros per euro "
         "of notional: Brent and WTI as futures, converted day by day at EUR/USD. The worst rise and the worst "
-        "fall are the [W] shocks. TTF has no data for 2008 and EU Carbon ETC none for 2008 or 2020, so their "
+        "fall are the [W] shocks. A rise counts only from a start price above the instrument's 10th percentile of "
+        "closes: a rise in per cent from a depressed price (Brent +60.1% from 19.33 dollars on 21 Apr 2020) is not "
+        "the same move at today's price. TTF has no data for 2008 and EU Carbon ETC none for 2008 or 2020, so their "
         "worst moves include neither crisis. For them the shock is the larger of their own worst move and Brent's "
         f"worst move in standard deviations (Brent from Jul 2007 to {_brent_last:%d %b %Y}) times their own 10-day "
         "volatility [B]." + _wti_txt,
@@ -1717,8 +2049,10 @@ else:
         "Gulf supply disruption: Brent and TTF rise. Demand collapse: Brent falls"
         + (f", and {CARBON_SHORT} with it when it is held" if CARBON_OK else "") + ". "
         + ("Carbon market shock: EU Carbon ETC falls. " if CARBON_OK else "")
-        + "".join(f"{h['name']}: TTF and Brent move against the book, each by its own worst 10-day move. "
-                  for h in _hypo if h["name"] in ("Gas falls as oil rises", "Gas rises as oil falls"))
+        + "".join(f"{h['name']}: TTF and Brent move against the book together, by their moves in the worst real "
+                  f"10 days in which they did ({_jw['start']:%d %b %Y} to {_jw['end']:%d %b %Y}, among {_jw['n']} "
+                  "such windows on common trading days) [J]. "
+                  for h in _hypo if h.get("bound") is not None and _jw)
         + "The US EIA puts oil flows through the Strait of Hormuz at "
         "about 20% of global petroleum liquids consumption and LNG flows at over 20% of global LNG trade in the "
         "first half of 2025 (World Oil Transit Chokepoints, updated 3 Mar 2026)."
@@ -1730,9 +2064,12 @@ else:
            "moved by its own shock and not by its conditional mean." if CARBON_OK else "")
         + (f" {CARBON_SHORT}'s worst 10-day fall in the data ended on {_car['down_end']:%d %b %Y}{_ttf_same}."
            if _car else ""),
-        "Reverse stress test: among all 10-day moves of the positions held that would lose the 10-day loss limit, the "
-        "one with the smallest Mahalanobis distance under the same covariance: r* = -L x Sw / (w'Sw), at "
-        "distance L / sqrt(w'Sw). This is the dual form of the worst-case search of Breuer et al. (2009). The "
+        "Reverse stress test: among all 10-day moves of the positions held whose loss equals the 10-day loss limit "
+        "L, the one with the smallest Mahalanobis distance: r* = -L x Sw / (w'Sw), at distance L / sqrt(w'Sw). "
+        "It is computed under the stress period's and the last 3 years' covariance, and the page shows the one "
+        "worse for the book: the move whose legs stay nearer their own worst 10-day moves"
+        + (f" (here {'the last 3 years' if _rev.get('cov') == 'recent' else 'the stress period'})"
+           if _rev is not None and _rev.get('cov') else "") + ". This is the dual form of the worst-case search of Breuer et al. (2009). The "
         "distance treats returns as jointly normal, while real returns have fat tails, so the largest joint "
         "10-day move in the data (sums of 10 daily returns on common trading days) is shown next to it when the two "
         "agree. Linear positions only."
@@ -1762,30 +2099,30 @@ else:
         res = _replay.get(sc["name"])
         if res == "after":
             _after_end.append(sc["name"])
-            _summary.append({"Scenario": sc["name"], "Window": f"{pd.Timestamp(sc['first']):%d %b %Y} to "
+            _summary.append({"Scenario": sc["name"], "Window": f"{pd.Timestamp(sc['first']):%d %b} to "
                              f"{pd.Timestamp(sc['last']):%d %b %Y}", "Trading days": None,
-                             "Book P&L (€m)": np.nan, "Worst book day (€m)": np.nan,
-                             "Worst day": f"after the end date ({end_date:%d %b %Y})"})
+                             "Book P&L (€m)": np.nan,
+                             "Worst book day (€m, day)": f"after the end date ({end_date:%d %b %Y})"})
             continue
         if not res or not res["days"] or res["base"] is None:
-            _summary.append({"Scenario": sc["name"], "Window": f"{sc['first']} to {sc['last']}",
-                             "Trading days": None, "Book P&L (€m)": np.nan,
-                             "Worst book day (€m)": np.nan, "Worst day": "no data"})
+            _summary.append({"Scenario": sc["name"], "Window": f"{pd.Timestamp(sc['first']):%d %b} to "
+                             f"{pd.Timestamp(sc['last']):%d %b %Y}",
+                             "Trading days": None, "Book P&L (€m)": np.nan, "Worst book day (€m, day)": "no data"})
             continue
-        _win = f"close {res['base']:%d %b %Y} to close {res['end']:%d %b %Y}"
+        # Closes of the day before the first day and of the last day; short, so the table fits (2026-12 audit r/35).
+        _win = (f"{res['base']:%d %b} to {res['end']:%d %b %Y}" if res['base'].year == res['end'].year
+                else f"{res['base']:%d %b %Y} to {res['end']:%d %b %Y}")
         _row = {"Scenario": sc["name"], "Window": _win, "Trading days": res["days"]}
         if "book" in res:
             _row.update({"Book P&L (€m)": round(res["book"] / 1e6, 2),
-                         "Worst book day (€m)": round(res["worst_pnl"] / 1e6, 2),
-                         "Worst day": f"{res['worst_day']:%d %b %Y}"})
+                         "Worst book day (€m, day)": f"{res['worst_pnl'] / 1e6:+.2f} ({res['worst_day']:%d %b %Y})"})
         else:
             _obs = [k for k in positions if res["inst"].get(k) is not None]
-            _row.update({"Book P&L (€m)": np.nan, "Worst book day (€m)": np.nan, "Worst day": "",
-                         # No held position with data: a blank, not 0.00, which would read as a flat P&L.
-                         "Observed positions P&L (€m)": (round(sum(res["inst"][k]["pnl"] for k in _obs) / 1e6, 2)
-                                                         if _obs else np.nan),
-                         "Notional covered": f"{sum(abs(positions[k]) for k in _obs) / _gross_all:.0%} of gross",
-                         "Positions without data": ", ".join(res["missing_held"])})
+            _row.update({"Book P&L (€m)": np.nan, "Worst book day (€m, day)": ""})
+            # The partial book in one column, so the table fits on a screen (2026-12 audit r/35). No held position
+            # with data: no observed figure, not 0.00, which would read as a flat P&L.
+            _part = ((f"observed {sum(res['inst'][k]['pnl'] for k in _obs) / 1e6:+.2f} "
+                      f"({sum(abs(positions[k]) for k in _obs) / _gross_all:.0%} of gross)") if _obs else "")
             # Estimate of each missing position from the instruments that have data in the window (spec 3.5).
             _observers = {k: v["ret"] for k, v in res["inst"].items()
                           if v is not None and (CARBON_OK or k != CARBON_SHORT)}
@@ -1802,8 +2139,9 @@ else:
                 _est_total += positions[_m] * _e["ret"]
                 _est_bits.append(f"{_m} {_e['ret']:+.1%} (daily returns {_e['start']:%d %b %Y} to "
                                  f"{_e['end']:%d %b %Y})")
-            _row["Estimated, positions without data (€m)"] = (round(_est_total / 1e6, 2)
-                                                              if _est_bits else np.nan)
+            _row["Partial book (€m)"] = ", ".join(
+                [b for b in (_part, f"estimated {_est_total / 1e6:+.2f}" if _est_bits else "") if b]
+                + [f"no data: {', '.join(res['missing_held'])}"])
             if _est_bits:
                 _est_notes.append(f"{sc['name']}: " + ", ".join(_est_bits) + ", from the moves of "
                                   + ", ".join(_observers) + " over the window"
@@ -1859,9 +2197,9 @@ else:
     if _after_end:
         common.fold_caption(f"Not replayed because the window ends after the end date ({end_date:%d %b %Y}): "
                             + ", ".join(_after_end) + ".")
-    if any("Positions without data" in r for r in _summary):
-        common.fold_caption("A blank book P&L: a held position has no data in that window. Observed and estimated P&L "
-                   "are in separate columns, not added together. "
+    if any("Partial book (€m)" in r for r in _summary):
+        common.fold_caption("A blank book P&L: a held position has no data in that window. The partial book gives the P&L "
+                   "of the positions with data (observed) and of those without (estimated), not added together. "
                    "The estimate is the conditional mean of each missing position's move given the moves of the "
                    "instruments with data, with their daily covariance over the longest period in which all of them "
                    "have returns. "
@@ -1895,8 +2233,9 @@ else:
 
 # ─── Section 5d: Reverse stress test ───
 st.subheader("Reverse Stress Test")
-st.write("The 10-day move that would lose the 10-day loss limit while staying closest to how the positions moved "
-         "together in the stress period (smallest Mahalanobis distance).")
+st.write("The 10-day move whose loss equals the 10-day loss limit while staying closest to how the positions moved "
+         "together (smallest Mahalanobis distance), under the stress period's or the last 3 years' covariance, "
+         "whichever needs moves nearer the data's worst.")
 if not positions:
     st.info("Enter at least one non-zero position above.")
 elif _proxy_only:
@@ -1906,7 +2245,16 @@ elif _rev is None:
             "positions and dates.")
 else:
     _unreach = common.reverse_unreachable(_rev["names"], _rev)
-    if _unreach:
+    _alt = common.reverse_short_leg(_rev["names"], _rev) if _unreach else None
+    if _unreach and _alt is not None:
+        # The most plausible direction needs a price below zero, but a short leg can lose the limit by rising alone
+        # (2026-12 audit r/34): its move is shown, with the reason in the summary above.
+        _table(pd.DataFrame(common.reverse_rows(_rev["names"], _alt, _rev["prices"], _summ,
+                                                as_of=_rev["as_of"])).set_index("Instrument"))
+        common.fold_caption(f"Loss: €{loss_limit / 1e6:,.1f}m, the 10-day loss limit, lost by the short {_alt['alone']} "
+                            "position alone: the most plausible direction needs a price below zero (see the summary "
+                            "above).", fold=False)
+    elif _unreach:
         # No table of moves beyond -100%: a price cannot get there (fuzz audit r2/44). The reason is in the
         # stress-test summary, so it is not repeated here.
         st.write(f"No move to show: with fixed quantities the €{loss_limit / 1e6:,.1f}m loss limit is out of reach "
@@ -1929,114 +2277,3 @@ else:
                                 f"moves since {_rev['joint_from']:%b %Y}. The distance is measured on sums of daily "
                                 "returns, counts a rise and a fall of the same size alike and grows in proportion "
                                 "to the loss limit.")
-
-
-
-# ─── Section 5e: Stress period (computed with the book above, shown last) ───
-if _metrics_ok:
-    # ── Stress period (after Basel MAR33.7) ──
-    st.subheader("Stress Period")
-    st.write(f"The {common.STRESS_WINDOW} trading days (about 12 months) in which today's positions have the largest "
-             "ES 97.5%.")
-    if _sp is None:
-        common.fold_caption(f"No stress period: since {common.STRESS_FROM:%b %Y} there is no run of {common.STRESS_WINDOW} "
-                   "days on which every instrument held has a return within "
-                   f"{common.STRESS_MAX_SPAN} calendar days.")
-    else:
-        # 4-3: the same explanation as the single-commodity VaR when ES 97.5% is below VaR 99%, in the tooltip.
-        _es_txt = (" " + _es_below_var99(_sp['n_tail'], common.STRESS_WINDOW)
-                   if _sp['es975'] < _sp['var99'] else "")
-        sc1, sc2, sc3 = st.columns(3)
-        for _c, _lab, _s, _now in ((sc1, "Stress VaR 95% (1-day)", _sp['var95'], book_var95),
-                                    (sc2, "Stress VaR 99% (1-day)", _sp['var99'], book_var99),
-                                    (sc3, "Stress ES 97.5% (1-day)", _sp['es975'], book_es975)):
-            _c.metric(_lab, f"€{_s / 1e6:,.2f}m",
-                      help=f"Same measure as above, on the stress period's {common.STRESS_WINDOW} days instead "
-                           f"of the last {len(recent)}." + (_es_txt if _c is sc3 else ""))
-            _c.caption(f"{_s / _now:.2f}x the last {len(recent)} days (€{_now / 1e6:,.2f}m)" if _now > 0 else "")
-        _tie_txt = (f" The ES is the same in {_sp['ties']} windows ending {_sp['first_tie_end']:%d %b %Y} to "
-                    f"{_sp['end']:%d %b %Y}, because ES 97.5% over 250 days depends only on the worst 7 days "
-                    "and these windows all contain them. The latest is shown." if _sp['ties'] > 1 else "")
-        # 3-1: VaR 95% depends on the 13th and 14th worst days, so it can differ across the tied windows.
-        _v95_lo, _v95_hi = (f"€{_v / 1e6:,.2f}m" for _v in _sp['var95_ties'])
-        if _sp['ties'] > 1 and _v95_lo != _v95_hi:
-            _tie_txt += f" VaR 95% ranges {_v95_lo} to {_v95_hi} across these windows."
-        # 1-1: a held instrument with a zero or negative close anywhere in the search range (WTI on 20 Apr
-        # 2020): those days and the next have no percentage return, so they are not in the book P&L and the
-        # search never sees them. Their P&L is given as the price change on a fixed quantity (the quantity
-        # bought at the last positive close, as in the scenario replay below), in euros, and compared with the
-        # stress ES. Found from the prices, nothing hard-coded; the returns themselves are not changed.
-        _nonpos_txt = ""
-        _fx_stress = common.load_close(common.FX_TICKER, common.STRESS_FROM, end_date).dropna()
-        for _k, _v in positions.items():
-            _px = common.load_close(_BOOK_TICKERS[_k], common.STRESS_FROM, end_date).dropna()
-            _vals = _px.values
-            _i = 1
-            while _i < len(_vals):
-                if _vals[_i] > 0 or _vals[_i - 1] <= 0:
-                    _i += 1
-                    continue
-                # A run of zero or negative closes from _i; the day after the run has no return either.
-                _j = _i
-                while _j < len(_vals) and _vals[_j] <= 0:
-                    _j += 1
-                if _px.index[_i] < _sp['search_from']:
-                    _i = _j + 1
-                    continue
-                _days = list(range(_i, min(_j + 1, len(_vals))))
-                _qty = _v / _vals[_i - 1]
-                if _KINDS[_k] == "eur":
-                    _pnl = [(_px.index[d], _qty * (_vals[d] - _vals[d - 1])) for d in _days]
-                else:
-                    # USD future: the quantity is set from the euro notional at the base day's EUR/USD, and
-                    # each day's USD price change is converted at that day's EUR/USD (the last close on or
-                    # before it).
-                    # A day without a EUR/USD close is not converted on its own: its price change goes into
-                    # the next day with one (as in common.replay_fixed), nothing is carried forward.
-                    _x = _fx_stress.reindex(_px.index)
-                    _pnl, _carry = [], 0.0
-                    for d in _days:
-                        _carry += _vals[d] - _vals[d - 1]
-                        if not pd.isna(_x.iloc[d]) and not pd.isna(_x.iloc[_i - 1]):
-                            _pnl.append((_px.index[d], _qty * _x.iloc[_i - 1] * _carry / _x.iloc[d]))
-                            _carry = 0.0
-                _n_run = _j - _i
-                _nonpos_txt += (f" {_k} settled at " + ", ".join(f"{_vals[d]:.2f} on {_px.index[d]:%d %b %Y}"
-                                                                for d in range(_i, _j))
-                                + f", from {_vals[_i - 1]:.2f} the day before: "
-                                + _nonpos_why(_n_run, " of the book P&L and of the stress-period search")
-                                + f". Holding the quantity bought at the {_px.index[_i - 1]:%d %b %Y} close of "
-                                f"{_vals[_i - 1]:.2f}, as the scenario replay above does, the {_k} position "
-                                "would have "
-                                + " and ".join(f"{'made' if _p >= 0 else 'lost'} €{abs(_p) / 1e6:,.2f}m on "
-                                               f"{_d:%d %b %Y}" for _d, _p in _pnl) + ".")
-                _worse = [(_d, -_p) for _d, _p in _pnl if -_p > _sp['es975']]
-                if _worse:
-                    _nonpos_txt += ((" The loss on " if len(_worse) == 1 else " The losses on ")
-                                    + " and ".join(f"{_d:%d %b %Y}" for _d, _ in _worse)
-                                    + (" is" if len(_worse) == 1 else " are each")
-                                    + f" larger than the stress ES 97.5% shown (€{_sp['es975'] / 1e6:,.2f}m): "
-                                    "counted this way, a window containing these days can have a larger ES than the stress "
-                                    "period shown.")
-                _i = _j + 1
-        common.fold_caption(f"Stress period: **{_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}**"
-                   + (f" (the latest of {_sp['ties']} windows with the same ES)" if _sp['ties'] > 1 else "") + ".")
-        if _nonpos_txt.strip():
-            common.fold_caption("⚠️ " + _nonpos_txt.strip(), fold=False)
-        _folded("How the stress period is chosen",
-            f"Stress period: {_sp['start']:%d %b %Y} to {_sp['end']:%d %b %Y}, searched from "
-            f"{_sp['search_from']:%b %Y} to {_sp['search_to']:%d %b %Y}: the {common.STRESS_WINDOW} trading "
-            f"days in which today's positions would have had the largest ES 97.5%, all days equally weighted. "
-            f"The {common.STRESS_WINDOW} days must fall within {common.STRESS_MAX_SPAN} calendar days (normally "
-            "they span 360 to 380). "
-            "As above, only days when every instrument held has a return are counted"
-            + (f" ({CARBON_SHORT} starts on 2 Sep 2021)" if CARBON_SHORT in positions else "")
-            + f".{_tie_txt} The stress period changes when the "
-            "positions change. Stress-period VaR and ES borrow the Basel method (bank capital rules): Basel "
-            "picks the 12 months of largest loss for the current portfolio, with a 10-day horizon and liquidity "
-            "scaling. Here the horizon is 1 day, as above. The search starts when every position in the book has prices: TTF=F starts on 23 Oct "
-            "2017, so a book with TTF cannot reach back to 2007 as Basel requires. A book of Brent or WTI alone is "
-            "searched from Jan 2017. For it, Brent and WTI were checked back to 2007 and 2000 (on 22 Oct 2026): "
-            "no 12-month period before 2017 was more volatile or had a larger loss for one unit long or short. The historical scenarios above reach back to 2008, but TTF has "
-            f"no data before 23 Oct 2017 and {_CARBON_START_TXT}: see the scenario table.")
-

@@ -58,7 +58,7 @@ def test_front_by_rule_on_24_nov_2026():
 def test_header_uses_the_rule_and_the_contracts_own_prices():
     src = open(os.path.join(HERE, "..", "common.py"), encoding="utf-8").read()
     body = src[src.index("def show_price_header("):src.index("def _raw_close(")]
-    assert "header_contract(ticker, start, last_day)" in body
+    assert "header_contract(ticker, start, last_day," in body
     assert 'price, own_used, shown_sym = hc["own"], True, front' in body
     # The hourly bars are the continuous series': not used when it shows another contract.
     assert 'None if (own_used and hc is not None and hc["tracked"] != shown_sym)' in body
@@ -185,3 +185,20 @@ def test_roll_line_says_when_yahoo_switched_early():
     s = common.roll_line("BZ=F", rc)
     assert "01 Dec 2026 (to the Feb-27 contract)" in s
     assert "which `BZ=F` switched to before the Feb-27 contract stops trading on 30 Dec" in s
+
+
+def test_header_contract_names_the_next_contract_after_expiry(monkeypatch):
+    # NY Harbor ULSD Jan-27 stopped trading on Thu 31 Dec 2026. On Mon 4 Jan 2027 the last settlement is still of
+    # 31 Dec: the header names Feb-27, the front month now, with its own close (2026-12 audit r/32).
+    days = pd.bdate_range("2026-12-21", "2026-12-31")
+    jan = np.linspace(3.30, 3.38, len(days))
+    feb = jan + 0.01
+    df = pd.DataFrame({"HO=F": feb, "HOF27.NYM": jan, "HOG27.NYM": feb}, index=days)
+    monkeypatch.setattr(common, "shared_download", lambda t, s: df)
+    on_day = common.header_contract("HO=F", days[0], days[-1], today=pd.Timestamp("2026-12-31"))
+    assert on_day["symbol"] == "HOF27.NYM" and on_day["expired"] is None
+    after = common.header_contract("HO=F", days[0], days[-1], today=pd.Timestamp("2027-01-04"))
+    assert after["symbol"] == "HOG27.NYM" and float(after["own"].iloc[-1]) == feb[-1]
+    assert after["expired"] == (pd.Timestamp("2027-01-01"), common.contract_expiry("HO", pd.Timestamp("2027-01-01")))
+    # A past end date (no `today`) keeps the contract of that day.
+    assert common.header_contract("HO=F", days[0], days[-1])["symbol"] == "HOF27.NYM"
