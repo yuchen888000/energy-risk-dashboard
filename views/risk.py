@@ -79,7 +79,7 @@ with st.sidebar.expander("Methodology: Risk page"):
       the 2.5% quantile.
     - **Backtest now**: the summary at the top also counts the VaR 95% exceptions of the last 60 days (3 expected)
       and calls them too many or too few only when Kupiec's test on those 60 days rejects at 5%. It accepts 1 to 6,
-      so a count in that range is too few days to tell.
+      so a count in that range does not reject the VaR.
     - **GARCH(1,1) Forecast**: Student-t GARCH; daily volatility forecast for each of the next
       10 days, and the 10-day holding-period volatility.
     - **Volatility references**: two references that do not roll with the market: the multiple of
@@ -1268,13 +1268,13 @@ def _brief():
             _t += (f" Without the {_rx['on_roll']} on contract roll days, Kupiec "
                    + ("rejects." if _rx['p'] < 0.05 else "does not reject."))
         if _x60 is not None:
-            # Kupiec on the last 60 days decides the verdict; within the range it accepts, 60 days cannot tell.
+            # Kupiec on the last 60 days decides the verdict; within the range it accepts, the VaR is not rejected.
             _p60 = common.kupiec_pof(60, _x60, 0.05)[1]
             _lo, _hi = common.kupiec_accepts(60, 0.05)
             _t += (f" In the last 60 days: {_x60} against 3 expected, "
                    + ("too many: the VaR understates the risk now." if _p60 < 0.05 and _x60 > 3 else
                       "fewer than expected: the VaR is cautious now." if _p60 < 0.05 else
-                      f"too few days to tell (Kupiec accepts {_lo} to {_hi})."))
+                      f"not enough to reject the VaR (Kupiec accepts {_lo} to {_hi})."))
         if _zone:
             _c99 = _cluster_phrase(_bt, 'Exc99')
             _c99 = (re.sub(r"^, \d+ of them in", ", all in", _c99)

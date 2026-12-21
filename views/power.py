@@ -243,9 +243,10 @@ def _last_change_sentence(prev_day, d_power, d_fuel, d_carbon):
     """The latest day-on-day change of the peak spread split into its three legs, in €/MWh of power (audit r5/11: the
     page did not say why the spread rose from +5.69 on 18 Dec to +47.77 on 21 Dec 2026; power +45.88, fuel +3.80)."""
     d = d_power - d_fuel - d_carbon
-    leg = lambda x: "unchanged" if abs(x) < 0.005 else f"{x:+.2f}"
-    return (f"Since {prev_day:%a %d %b} the peak spread {'rose' if d >= 0 else 'fell'} by {abs(d):.2f} €/MWh: power "
-            f"{leg(d_power)}, fuel cost {leg(d_fuel)}, carbon cost {leg(d_carbon)}.")
+    # Each leg is given as its effect on the spread, so a higher fuel or carbon cost shows with a minus sign.
+    leg = lambda x, name: f"{name} unchanged" if abs(x) < 0.005 else f"{x:+.2f} from {name}"
+    return (f"Since {prev_day:%a %d %b} the peak spread {'rose' if d >= 0 else 'fell'} by {abs(d):.2f} €/MWh: "
+            f"{leg(d_power, 'power')}, {leg(-d_fuel, 'the fuel cost')}, {leg(-d_carbon, 'the carbon cost')}.")
 
 
 def _wind_sentence(moves, wind):

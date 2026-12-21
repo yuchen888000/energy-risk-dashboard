@@ -19,7 +19,7 @@ def test_kupiec_on_60_days_accepts_1_to_6():
 
 
 def test_top_box_does_not_say_the_var_holds():
-    assert "so the VaR holds at present" not in SRC and "too few days to tell (Kupiec accepts" in SRC
+    assert "so the VaR holds at present" not in SRC and "not enough to reject the VaR (Kupiec accepts" in SRC
     assert "against an average of" not in SRC          # the average since 2020 is lifted by 2020 and 2022
     assert "was beaten" not in SRC and "breached" in SRC
 

@@ -184,8 +184,8 @@ def test_wind_sentence_counts_moves_against_wind():
 def test_last_change_sentence_by_leg():
     # 18 to 21 Dec 2026 (audit r5/11): +5.69 to +47.77; power +45.88, fuel cost +3.80, carbon unchanged.
     s = _ns["_last_change_sentence"](T("2026-12-18"), 45.881875, 3.800003, 0.0)
-    assert s == ("Since Fri 18 Dec the peak spread rose by 42.08 €/MWh: power +45.88, fuel cost +3.80, carbon cost "
-                 "unchanged.")
+    assert s == ("Since Fri 18 Dec the peak spread rose by 42.08 €/MWh: +45.88 from power, -3.80 from the fuel cost, "
+                 "the carbon cost unchanged.")
     assert "fell by 10.00" in _ns["_last_change_sentence"](T("2026-12-18"), -8.0, 2.0, 0.0)
 
 
