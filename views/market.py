@@ -67,9 +67,11 @@ with st.sidebar.expander("Methodology: Market page"):
       the band is named. For the
       latest data, one sentence shows what moved over the same 5 days: Brent and EU Carbon ETC for TTF, Brent and the diesel crack spread for
       diesel, Brent minus WTI of one delivery month for oil. A dated event from the Risk page's event list is named
-      when one falls in the 5 days judged; beyond these, the page states no reason for a move. "To watch" is one
-      hand-checked line with its date and source; after its last day a line computed from the publisher's calendar
-      replaces it. Neither is shown for an end date in the past.
+      when one falls in the 5 days judged; beyond these, the page states no reason for a move. "To watch" gives a
+      number read automatically from its publisher where one is available (US EIA weekly stocks for WTI and diesel;
+      GIE AGSI+ storage for TTF when the page has an AGSI+ key), else a hand-checked number with its date; then at
+      most one hand-checked policy line with its date and source; after a line's last day a line computed from the
+      publisher's calendar replaces it. None is shown for an end date in the past.
     - **Country exposure**: Eurostat data only (nrg_ind_id, nrg_bal_c, nrg_ind_ren,
       env_air_gge, nama_10_gdp), no hand-entered value and no composite score. For gas
       and oil, countries are ranked by net imports of that fuel as a share of all their
