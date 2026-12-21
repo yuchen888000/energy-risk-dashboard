@@ -149,11 +149,11 @@ def test_wind_sentence_counts_moves_against_wind():
 def test_summary_is_built_from_the_figures():
     s = _ns["_summary"](T("2026-12-21"), True, 47.77, " That is higher than on 89% of delivery days.", 71.08, 250,
                         (110.65, T("2022-01-27"), T("2023-01-11")),
-                        ["EEX auctions resume Thu 07 Jan 2027", "TTF Jan 27 expires Wed 30 Dec"])
+                        ["EEX auctions resume Thu 07 Jan 2027", "TTF Jan-27 expires Wed 30 Dec"])
     assert s == ("**Does a German gas plant cover its fuel and carbon cost on Mon 21 Dec?** Yes: over the peak block the "
                  "spread at 50% efficiency (HHV) is +47.77 €/MWh. That is higher than on 89% of delivery days. A 1-in-20 "
                  "day-on-day fall is 71.08 €/MWh over the last 250 changes and 110.65 in the worst 12 months since 2020 "
-                 "(Jan 2022 to Jan 2023). Watch: EEX auctions resume Thu 07 Jan 2027; TTF Jan 27 expires Wed 30 Dec.")
+                 "(Jan 2022 to Jan 2023). Watch: EEX auctions resume Thu 07 Jan 2027; TTF Jan-27 expires Wed 30 Dec.")
     s = _ns["_summary"](T("2026-12-16"), False, -5.61, "", 71.08, 250, None, [])
     assert s.startswith("**Did a German gas plant cover its fuel and carbon cost on Wed 16 Dec?** No:")
     assert "was -5.61" in s and "worst 12 months" not in s and "Watch" not in s
@@ -163,9 +163,9 @@ def test_watch_items_dated():
     items = _ns["_watch_items"](D(2026, 12, 21), (T("2026-12-14"), T("2027-01-07")),
                                 (T("2027-01-01"), T("2027-02-01"), -0.35, T("2026-12-18")), T("2026-12-30"),
                                 T("2026-12-03"))
-    assert [x[0] for x in items] == ["EEX auctions resume Thu 07 Jan 2027", "TTF Jan 27 expires Wed 30 Dec",
+    assert [x[0] for x in items] == ["EEX auctions resume Thu 07 Jan 2027", "TTF Jan-27 expires Wed 30 Dec",
                                      "holiday demand and wind"]
-    assert ("by then `TTF=F` moves to Feb 27 (0.35 €/MWh below it on 18 Dec), and on the switch day the fuel cost "
+    assert ("by then `TTF=F` moves to Feb-27 (0.35 €/MWh below it on 18 Dec), and on the switch day the fuel cost "
             "shifts by -0.70 €/MWh") in items[1][1]
     assert "as on 03 Dec" in items[2][1]
     # After the expiry and outside the pause and the holidays, nothing is left.

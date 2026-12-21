@@ -69,7 +69,7 @@ def test_without_roll_days():
 def test_crack_roll_days_hold_both_legs():
     days = pd.bdate_range("2026-01-26", "2026-04-03")
     got = set(common.crack_roll_days(days))
-    # HO Feb 26 expired 30 Jan (Sprague, 2 Feb 2026), switch 2 Feb; Brent May 26 expired 31 Mar (settled 118.35, June
+    # HO Feb-26 expired 30 Jan (Sprague, 2 Feb 2026), switch 2 Feb; Brent May-26 expired 31 Mar (settled 118.35, June
     # 103.97: thestar.com.my, 1 Apr 2026), switch 1 Apr.
     assert {pd.Timestamp("2026-01-30"), pd.Timestamp("2026-02-02"), pd.Timestamp("2026-03-31"),
             pd.Timestamp("2026-04-01")} <= got
@@ -83,7 +83,7 @@ def test_crack_legs_on_the_rule_front():
     out, fixed = common.on_rule_front(batch["BZ=F"], batch, "BZ=F")
     assert fixed == [pd.Timestamp("2026-12-17")] and out.loc["2026-12-17"] == 91.42
     assert out.loc["2026-12-16"] == 86.18
-    # NY Harbor: HO=F showed Feb 27 on 18 Dec 2026 while Jan 27 traded until 31 Dec.
+    # NY Harbor: HO=F showed Feb-27 on 18 Dec 2026 while Jan-27 traded until 31 Dec.
     idx = pd.to_datetime(["2026-12-17", "2026-12-18"])
     ho = pd.DataFrame({"HO=F": [3.3443, 3.3354], "HOF27.NYM": [3.3443, 3.3316], "HOG27.NYM": [3.3466, 3.3354]},
                       index=idx)
@@ -102,7 +102,7 @@ def test_value_ago_and_price_position():
     q = s[(s.index >= "2025-10-01") & (s.index <= "2025-12-31")]
     assert pos['ref'] == pytest.approx(q.median())
     line = common.price_position_line(pos, 2, "the pre-war level")
-    assert line.startswith("Price on 16 Dec: 40% below the 12-month high (150.00, 09 Sep 26)")
+    assert line.startswith("Price on 16 Dec: 40% below the 12-month high (150.00, 09 Sep 2026)")
     assert "above the pre-war level (median close of Oct to Dec 2025," in line
     cu = common.price_position_line(pos, 4, "the Oct to Dec 2025 level")
     assert "the Oct to Dec 2025 level (median close," in cu and "of Oct to Dec 2025, " not in cu
@@ -114,12 +114,12 @@ def test_copper_expiry_and_header_note():
     idx = pd.to_datetime(["2026-12-16", "2026-12-17", "2026-12-18"])
     closes = pd.DataFrame({"HGZ26.CMX": [5.2225, 5.4115, 5.3830], "HGH27.CMX": [5.2930, 5.4810, 5.4500]}, index=idx)
     vols = pd.DataFrame({"HGZ26.CMX": [551, 681, 651], "HGH27.CMX": [40584, 39135, 28346]}, index=idx)
-    # 18 Dec: Yahoo's HG=F shows Mar 27 while Dec 26 trades until 29 Dec.
+    # 18 Dec: Yahoo's HG=F shows Mar-27 while Dec-26 trades until 29 Dec.
     hg = pd.Series([5.2225, 5.4115, 5.4500], index=idx)
     n = common.hg_header_note(hg, closes, vols)
     assert n['shown'].month == 3 and n['prev_shown'].month == 12 and n['front'].month == 12
     assert float(n['own'].iloc[-1]) == 5.3830 and n['active'][0].month == 3
-    # 16 Dec: HG=F shows Dec 26, in its delivery month; Mar 27 is the most active.
+    # 16 Dec: HG=F shows Dec-26, in its delivery month; Mar-27 is the most active.
     n16 = common.hg_header_note(hg.iloc[:1].pipe(lambda x: pd.concat([pd.Series([5.2435], index=[pd.Timestamp("2026-12-15")]), x])),
                                 closes, vols)
     assert n16['shown'].month == 12 and n16['active'] == (n16['active'][0], 5.2930)
@@ -138,7 +138,7 @@ def test_curve_month_ago_same_contracts():
 def test_curve_plots_one_day_and_ttf_has_its_expiry():
     block = _SRC[_SRC.index("# ─── Section 2b"):_SRC.index("# ─── Section 3:")]
     assert "_use_common" in block and "'Price': curve['Common price']" in block
-    assert 'fc1.caption(f"Front month {front[\'Delivery\']:%b %y}: last trading day' in block
+    assert 'fc1.caption(f"Front month {front[\'Delivery\']:%b-%y}: last trading day' in block
     assert "same two contracts" in block
 
 
@@ -161,6 +161,6 @@ def test_curve_one_day_rule():
         return pd.DataFrame({"Last trade": pd.to_datetime(days), "Common day": d16})
     assert common.curve_one_day(_c([d17, d16, d16, d17, d16, d16]))          # most behind: Brent 17 Dec
     assert common.curve_one_day(_c([d17, d17, d17, d16]))                    # the back end behind
-    assert not common.curve_one_day(_c([d17, d17, d16, d17]))                # one thin contract inside: TTF Mar 27
+    assert not common.curve_one_day(_c([d17, d17, d16, d17]))                # one thin contract inside: TTF Mar-27
     assert not common.curve_one_day(_c([d17, d17, d17]))
     assert not common.curve_one_day(_c([d17, d16]).assign(**{"Common day": pd.NaT}))

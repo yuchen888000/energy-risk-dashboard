@@ -42,12 +42,12 @@ def test_contract_expiry_matches_cme(root, delivery, last_trade):
 
 
 def test_rule_roll_days_ttf_march_2026():
-    # TTF Apr 26 stopped on Mon 30 Mar 2026; the series may switch that day or the next NYMEX business day.
+    # TTF Apr-26 stopped on Mon 30 Mar 2026; the series may switch that day or the next NYMEX business day.
     days = pd.bdate_range("2026-03-20", "2026-04-03")
     cand = common.rule_roll_days("TTF", days)
     assert sorted(cand) == [pd.Timestamp("2026-03-30"), pd.Timestamp("2026-03-31")]
     text = common.rule_roll_sentence(cand)
-    assert text.startswith("By the exchange rule, the Apr 26 contract's last trading day was 30 Mar 2026")
+    assert text.startswith("By the exchange rule, the Apr-26 contract's last trading day was 30 Mar 2026")
     assert "30 Mar 2026 or 31 Mar 2026" in text and "not verified" in text
 
 
@@ -58,7 +58,7 @@ def test_rule_roll_days_none_for_brent_and_carbon():
 
 
 def test_roll_sentence_skips_candidate_of_identified_roll():
-    # TTF Oct 26 stopped on 29 Sep 2026 and the roll check identified 30 Sep: 29 Sep is not offered as a candidate.
+    # TTF Oct-26 stopped on 29 Sep 2026 and the roll check identified 30 Sep: 29 Sep is not offered as a candidate.
     idx = pd.bdate_range("2026-09-14", "2026-10-22")
     window = pd.Series(0.01, index=idx)
     rc = dict(rolls=[(pd.Timestamp("2026-09-30"), "TTFX26.NYM", 0.0366, 0.0416)],
@@ -68,7 +68,7 @@ def test_roll_sentence_skips_candidate_of_identified_roll():
     rc['rolls'] = []
     rc['adjusted_vol'] = None
     text = common.roll_sentence("TTF=F", rc, window)
-    assert "the Oct 26 contract's last trading day was 29 Sep 2026" in text
+    assert "the Oct-26 contract's last trading day was 29 Sep 2026" in text
 
 
 @pytest.mark.parametrize("root, delivery, last_trade", [
@@ -95,7 +95,7 @@ def test_nymex_business_days(day, open_):
 
 
 def test_rule_roll_days_ttf_uk_only_holiday():
-    # TTF Sep 21 stopped on Fri 27 Aug 2021; Mon 30 Aug 2021 is a UK bank holiday on which TTF=F has a price, so it
+    # TTF Sep-21 stopped on Fri 27 Aug 2021; Mon 30 Aug 2021 is a UK bank holiday on which TTF=F has a price, so it
     # is the next day of the series, not 31 Aug.
     cand = common.rule_roll_days("TTF", pd.bdate_range("2021-08-20", "2021-09-03"))
     assert sorted(cand) == [pd.Timestamp("2021-08-27"), pd.Timestamp("2021-08-30")]
@@ -112,7 +112,7 @@ def test_london_session_row(now, expected):
 
 
 def test_brent_roll_days_follow_the_expiry_rule():
-    # ICE Brent Oct 26 stopped on Fri 28 Aug 2026 (Mon 31 Aug is an English bank holiday); BZ=F trades on 31 Aug,
+    # ICE Brent Oct-26 stopped on Fri 28 Aug 2026 (Mon 31 Aug is an English bank holiday); BZ=F trades on 31 Aug,
     # so that is the roll day, not 1 Sep (audit Risk 2026-10-23 round 5, 2-1).
     idx = pd.DatetimeIndex(["2026-08-26", "2026-08-27", "2026-08-28", "2026-08-31", "2026-09-01", "2026-09-02"])
     assert list(common.brent_roll_days(idx)) == [pd.Timestamp("2026-08-31")]
@@ -125,7 +125,7 @@ def test_brent_roll_days_follow_the_expiry_rule():
 
 
 def test_brent_roll_set_uses_the_identified_switch():
-    # On 23 Oct 2026 BZ=F already followed the Jan 27 contract; the rule day of that switch (2 Nov, after the Dec 26
+    # On 23 Oct 2026 BZ=F already followed the Jan-27 contract; the rule day of that switch (2 Nov, after the Dec-26
     # expiry on 30 Oct) is then not a roll day, and 23 Oct is (audit Market 2026-10-23 round 5, 1-1 and 2-1).
     idx = pd.bdate_range("2026-09-28", "2026-11-06")
     rc = dict(rolls=[(pd.Timestamp("2026-10-23"), "BZF27.NYM", -0.025, 0.0155)], unknown=[], rule_only=[],

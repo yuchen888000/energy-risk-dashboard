@@ -213,9 +213,9 @@ def _watch_items(today, pause, front, front_exp, holidays):
     if front is not None and pd.Timestamp(front_exp).normalize() >= pd.Timestamp(today):
         gap = front[2]
         # Yahoo's TTF=F can switch a few days before the expiry (24 Nov 2026), hence "by then".
-        out.append((f"TTF {front[0]:%b %y} expires {front_exp:%a %d %b}",
-                    f"**{front_exp:%a %d %b}**: TTF {front[0]:%b %y} stops trading; by then `TTF=F` moves to "
-                    f"{front[1]:%b %y}"
+        out.append((f"TTF {front[0]:%b-%y} expires {front_exp:%a %d %b}",
+                    f"**{front_exp:%a %d %b}**: TTF {front[0]:%b-%y} stops trading; by then `TTF=F` moves to "
+                    f"{front[1]:%b-%y}"
                     + (f" ({abs(gap):.2f} €/MWh {'above' if gap > 0 else 'below'} it on {front[3]:%d %b}), and on the "
                        f"switch day the fuel cost shifts by {2 * gap:+.2f} €/MWh: a contract change, not a market move."
                        if gap is not None and pd.notna(gap) else ".")))
@@ -485,7 +485,7 @@ if _gas_day == day.normalize() - pd.Timedelta(days=1) and len(_ttf_before):
             _own_prev = _own_prev[_own_prev.index.normalize() < _gas_day]
             if len(_own_prev):
                 _gas_prev, _prev_day = float(_own_prev.iloc[-1]), _own_prev.index[-1]
-                _prev_c = f"TTF {_hl_prev['delivery']:%b %y}'s "
+                _prev_c = f"TTF {_hl_prev['delivery']:%b-%y}'s "
         _prev_words = (f"{_prev_c or 'the '}previous close, of {_prev_day:%a %d %b} (no TTF trade on Yahoo Finance "
                        "before 12:00 that day)")
     _css_prev = latest["CSS peak"] + (latest["TTF"] - _gas_prev) / 0.5
@@ -501,11 +501,11 @@ if _gas_day == day.normalize() - pd.Timedelta(days=1) and len(_ttf_before):
 # before the front one stops trading (24 Nov 2026: TTF=F showed Jan 27 while Dec 26 traded until 27 Nov).
 _hl = common.front_month_contract("TTF=F", latest["TTF date"])
 _hl_rule = common.front_by_rule("TTF", latest["TTF date"])
-_hl_contract = (f"TTF {_hl['delivery']:%b %y} future (front month)" if _hl["matched"] and _hl["delivery"] == _hl_rule
-                else f"TTF {_hl['delivery']:%b %y} future (Yahoo Finance's `TTF=F` had already moved to it; the front "
-                     f"month, TTF {_hl_rule:%b %y}, trades until "
+_hl_contract = (f"TTF {_hl['delivery']:%b-%y} future (front month)" if _hl["matched"] and _hl["delivery"] == _hl_rule
+                else f"TTF {_hl['delivery']:%b-%y} future (Yahoo Finance's `TTF=F` had already moved to it; the front "
+                     f"month, TTF {_hl_rule:%b-%y}, trades until "
                      f"{common.contract_expiry('TTF', pd.Timestamp(_hl_rule)):%d %b})" if _hl["matched"] else
-                f"TTF {_hl_rule:%b %y} future (front month by the exchange expiry rule; "
+                f"TTF {_hl_rule:%b-%y} future (front month by the exchange expiry rule; "
                 "this price could not be matched to a single monthly contract on Yahoo Finance)")
 
 
@@ -1021,7 +1021,7 @@ else:
                  "complete months, fewer than the 24 needed to show a correlation)")
 
 if _switch:
-    st.warning(f"The front-month contract, TTF {_front['delivery']:%b %y}, "
+    st.warning(f"The front-month contract, TTF {_front['delivery']:%b-%y}, "
                f"{'stopped' if _front_exp.normalize() < _decide else 'stops'} trading on "
                f"{_front_exp:%a %d %b %Y} (its last trading day by the exchange rule and holiday calendar), "
                f"before {_wait_day:%a %d %b}, {_WAIT_DAYS} NYMEX business days after {_decide:%a %d %b}: the plant cannot "
@@ -1029,12 +1029,12 @@ if _switch:
                f"{_front['delivery']:%B} gas can still be bought for shorter delivery periods, such as the TTF day, "
                "weekend and within-day spot contracts EEX lists (EEX contract specifications 0105a, section 1.2.4.1), "
                "but this page has no prices for them. This section therefore uses the next contract still trading "
-               f"then, TTF {delivery_month:%b %y} (`{contract}`): its price, delivery month, days and hours."
-               + (f" ICE Endex TTF {_front['delivery']:%b %y}, the European benchmark, trades until "
+               f"then, TTF {delivery_month:%b-%y} (`{contract}`): its price, delivery month, days and hours."
+               + (f" ICE Endex TTF {_front['delivery']:%b-%y}, the European benchmark, trades until "
                   f"{_ice_exp:%a %d %b %Y} (two UK business days before the delivery month); the NYMEX contract "
                   "this page uses stops earlier because that day is a US holiday on which NYMEX does not settle."
                   if _ice_exp.normalize() != _front_exp.normalize() else ""))
-st.write(f"A plant selling {delivery_month:%B} power forward buys the gas on TTF {delivery_month:%b %y}"
+st.write(f"A plant selling {delivery_month:%B} power forward buys the gas on TTF {delivery_month:%b-%y}"
          + (", the front month" if not _switch else "") + f". What if it waits {_WAIT_DAYS} business days instead "
          f"of buying on {_decide:%a %d %b}"
          + (" (a US holiday on which NYMEX publishes no settlement)"
@@ -1078,7 +1078,7 @@ if wait is not None:
                 "unsettled": f"price of {price_date:%d %b %Y} (may not yet be the settlement)",
                 "close": f"close {price_date:%d %b %Y}",
                 "holiday": f"price of {price_date:%d %b %Y} (US holiday, no NYMEX settlement)"}[_w_state]
-    w1.metric(f"TTF {delivery_month:%b %y} ({month_label}), {_w_label}", f"{price_now:.2f} €/MWh",
+    w1.metric(f"TTF {delivery_month:%b-%y} ({month_label}), {_w_label}", f"{price_now:.2f} €/MWh",
               help=_price_help + {"live": " This is the latest price, not the settlement.",
                                   "unsettled": f" It may not yet be the settlement: {common._UNSETTLED_WHY}.",
                                   "close": "",
@@ -1124,13 +1124,13 @@ if wait is not None:
     hist = (_c if (_switch or _off) else ttf).tail(40)
     days_ahead = common.nymex_path_days(price_date, _horizon)
     ax_w.plot(hist.index, hist.values, color="steelblue", linewidth=1.2,
-              label=f"TTF {delivery_month:%b %y} ({contract})" if (_switch or _off) else "TTF front month (TTF=F)")
+              label=f"TTF {delivery_month:%b-%y} ({contract})" if (_switch or _off) else "TTF front month (TTF=F)")
     ax_w.fill_between(days_ahead, np.r_[price_now, wait["lo"] * scale], np.r_[price_now, wait["hi"] * scale],
                       color="steelblue", alpha=0.2, label="90% range if you wait")
     ax_w.plot(days_ahead, np.r_[price_now, wait["median"] * scale], color="steelblue",
               linewidth=1, linestyle="--", label="Median (≈ the last price)")
     ax_w.set_ylabel("€/MWh")
-    ax_w.set_title(f"TTF {delivery_month:%b %y}: last 40 business days and the range to {_wait_day:%d %b %Y}")
+    ax_w.set_title(f"TTF {delivery_month:%b-%y}: last 40 business days and the range to {_wait_day:%d %b %Y}")
     ax_w.legend(fontsize=8, loc="upper left")
     plt.tight_layout()
     st.pyplot(fig_w)
@@ -1183,7 +1183,7 @@ if wait is not None:
             _roll_txt = (f" The last {_ROLL_CHECK} returns of the fit include "
                          + ("a contract roll day, " if _one else "contract roll days, ")
                          + " and ".join(f"{t:%a %d %b %Y} (`TTF=F` {cr * 100:+.2f}%, the "
-                                        f"{common.contract_delivery(m, 'TTF'):%b %y} contract it switched to "
+                                        f"{common.contract_delivery(m, 'TTF'):%b-%y} contract it switched to "
                                         f"{nr * 100:+.2f}%)" for t, m, cr, nr in _rc["rolls"])
                          + ": part of " + ("that day's return" if _one else "those days' returns")
                          + " is the gap between two contracts.")

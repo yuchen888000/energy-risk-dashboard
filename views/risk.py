@@ -293,8 +293,8 @@ if not _past_end and commodity['ticker'] in common.CURVE_ROOTS and core['rolls']
     _crv0 = common.forward_curve(_root)
     if len(_crv0) and _dl_sw > _crv0.iloc[0]['Delivery']:
         _fd = _crv0.iloc[0]['Delivery']
-        common.fold_caption(f"Last point: the {_dl_sw:%b %y} contract (`{commodity['ticker']}` switched on "
-                            f"{_t_sw:%d %b}). The front month, {_fd:%b %y}, trades until "
+        common.fold_caption(f"Last point: the {_dl_sw:%b-%y} contract (`{commodity['ticker']}` switched on "
+                            f"{_t_sw:%d %b}). The front month, {_fd:%b-%y}, trades until "
                             f"{common.contract_expiry(_root, _fd):%d %b}.")
 
 # ─── Section 2a: Diesel crack spread (diesel only) ───
@@ -338,7 +338,7 @@ if commodity['ticker'] == "HO=F":
         _bz_m = common.front_by_rule("BZ", _cr_day)
         st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
                     + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
-                    + (f", diesel {_ho_m:%b %y} against Brent {_bz_m:%b %y}" if _ho_m and _bz_m else "")
+                    + (f", diesel {_ho_m:%b-%y} against Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
                     + (f" · a month ago {_cr_ago[1]:.2f} ({_cr_ago[0]:%d %b})" if _cr_ago else "")
                     + (f" · {_cr_lvl} {_cr_q.median():.2f} (Oct to Dec 2025 median)"
                        if len(_cr_q) >= 40 and _cr_day > common.PREWAR_END else "")
@@ -419,13 +419,13 @@ else:
         labels_fc = list(curve['Delivery'])
         _all_months = pd.date_range(curve['Delivery'].min(), curve['Delivery'].max(), freq='MS')
         _line = curve.set_index('Delivery')['Price'].reindex(_all_months)
-        _gaps = [f"{m:%b %y}" for m in _all_months[_line.isna()]]
+        _gaps = [f"{m:%b-%y}" for m in _all_months[_line.isna()]]
         fig_fc, ax_fc = plt.subplots(figsize=(14, 3.8))
         ax_fc.plot(_all_months, _line.values, color=commodity['color'], linewidth=1.5, zorder=1)
         ax_fc.set_xticks(_all_months)
-        ax_fc.set_xticklabels([f"{m:%b %y}" for m in _all_months])
+        ax_fc.set_xticklabels([f"{m:%b-%y}" for m in _all_months])
         _expiry = common.contract_expiry(curve_root, front['Delivery'])
-        _exp_help = (f"Front month {front['Delivery']:%b %y}: last trading day {_expiry:%d %b %Y} "
+        _exp_help = (f"Front month {front['Delivery']:%b-%y}: last trading day {_expiry:%d %b %Y} "
                      f"({common.EXPIRY_RULES[curve_root]}; {common.expiry_cal_note(curve_root)})."
                      if _expiry is not None else None)
 
@@ -461,7 +461,7 @@ else:
             if _expiry is not None:
                 _ttf_left = common.exchange_busday_count(curve_root, last_trade + pd.Timedelta(days=1),
                                                          _expiry + pd.Timedelta(days=1))
-                fc1.caption(f"Front month {front['Delivery']:%b %y}: last trading day {_expiry:%d %b %Y}"
+                fc1.caption(f"Front month {front['Delivery']:%b-%y}: last trading day {_expiry:%d %b %Y}"
                             + (". Close to expiry the front month can be squeezed." if _ttf_left < 3 else "."),
                             help=_exp_help)
             _season_ok = {}
@@ -472,7 +472,7 @@ else:
                 _season_ok[key] = n_season >= _MIN_SEASON
                 if _season_ok[key]:
                     _d = curve.loc[curve['Season'] == key, 'Delivery']
-                    col_fc.metric(f"{_asof_pfx}{key} average ({_d.min():%b %y} to {_d.max():%b %y})",
+                    col_fc.metric(f"{_asof_pfx}{key} average ({_d.min():%b-%y} to {_d.max():%b-%y})",
                                   f"{seasons.loc[key, 'Price']:.2f} {curve_unit}",
                                   help=f"{n_season} of the {_open_months(key)} contracts still trading are on Yahoo "
                                        "Finance.")
@@ -486,7 +486,7 @@ else:
                     elif _hollow:
                         col_fc.caption("Hollow points included.")
                 else:
-                    _months = ", ".join(f"{d:%b %y}" for d in curve.loc[curve['Season'] == key, 'Delivery'])
+                    _months = ", ".join(f"{d:%b-%y}" for d in curve.loc[curve['Season'] == key, 'Delivery'])
                     col_fc.metric(f"{_asof_pfx}{key} average", "n/a",
                                   help=f"Only {n_season} of the {_open_months(key)} monthly contracts still trading {'is' if n_season == 1 else 'are'} on Yahoo "
                                        f"Finance ({_months}); an average needs at least {_MIN_SEASON}.")
@@ -531,7 +531,7 @@ else:
                                                   _expiry + pd.Timedelta(days=1))
                      if _expiry is not None else None)
             _soon = _left is not None and _left < 3
-            fc2.metric(f"{_asof_pfx}Front month ({front['Delivery']:%b %y}" + (f", expires {_expiry:%d %b}" if _soon else "") + ")",
+            fc2.metric(f"{_asof_pfx}Front month ({front['Delivery']:%b-%y}" + (f", expires {_expiry:%d %b}" if _soon else "") + ")",
                        f"{front['Price']:.{_dec}f} {curve_unit}",
                        help=_exp_help)
             if _soon:
@@ -541,19 +541,19 @@ else:
                 _moved = [(t, m) for t, m, _, _ in (_rc['rolls'] if _rc else [])
                           if common.contract_delivery(m, curve_root) > front['Delivery']]
                 _follows = (f"`{commodity['ticker']}` has followed the "
-                            f"{common.contract_delivery(_moved[-1][1], curve_root):%b %y} contract since "
+                            f"{common.contract_delivery(_moved[-1][1], curve_root):%b-%y} contract since "
                             f"{_moved[-1][0]:%d %b}." if _moved else
                             f"`{commodity['ticker']}` may already follow the next contract.")
                 _to_go = (f"{last_trade:%d %b} is its last trading day." if _left == 0 else
                           f"{_left} business day{'s' if _left != 1 else ''} to expiry after the {last_trade:%d %b} close.")
                 fc2.caption(f"{_to_go} Close to expiry the front month can be squeezed. {_follows}")
-            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b %y})",
+            fc3.metric(f"Front − {back_label} ({back['Delivery']:%b-%y})",
                        f"{fb_spread:+.{_dec}f} {curve_unit}",
-                       help=(f"{front['Delivery']:%b %y} {front['Price']:.{_dec}f} minus {back['Delivery']:%b %y} "
+                       help=(f"{front['Delivery']:%b-%y} {front['Price']:.{_dec}f} minus {back['Delivery']:%b-%y} "
                              f"{back['Price']:.{_dec}f}, both of {_plot_day:%d %b}."
                              + ("" if _use_common or _curve_words['state'] == 'close' else " " + _curve_words['hover'])
                              if not _mixed else
-                             f"Front month price of {front['Last trade']:%d %b}, {back['Delivery']:%b %y} price of "
+                             f"Front month price of {front['Last trade']:%d %b}, {back['Delivery']:%b-%y} price of "
                              f"{back['Last trade']:%d %b}: the two ends are from different days."))
             # How the spread has moved: the same two contracts about a month earlier (r2/51: Brent 12.79 on
             # 16 Nov 2026 against 11.71 on 16 Dec).
@@ -596,7 +596,7 @@ else:
         if _flagged:
             st.markdown("⚠️ Hollow points are less comparable with the rest of the curve (one trade that day, "
                         "another time or the saved copy): "
-                        + " ".join(f"{curve.iloc[i]['Delivery']:%b %y}: {w}." for i, w in _flagged),
+                        + " ".join(f"{curve.iloc[i]['Delivery']:%b-%y}: {w}." for i, w in _flagged),
                         help="The gap to a hollow point can be timing as well as curve shape.")
 
         with st.expander("Contracts used"):

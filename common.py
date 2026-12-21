@@ -602,8 +602,8 @@ def series_return_phrase(ticker, start, rc, px):
     except Exception:
         hc = None
     if hc is not None and hc["tracked"] is not None and hc["tracked"] != hc["symbol"]:
-        return (out + f" in `{ticker}`, which shows the {contract_delivery(hc['tracked'], root):%b %y} contract, "
-                f"not the {hc['delivery']:%b %y} front month in the price header")
+        return (out + f" in `{ticker}`, which shows the {contract_delivery(hc['tracked'], root):%b-%y} contract, "
+                f"not the {hc['delivery']:%b-%y} front month in the price header")
     return out
 
 
@@ -641,7 +641,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     own_used, early_note, shown_sym = False, "", None
     if hc is not None:
         t, front = hc["tracked"], hc["symbol"]
-        _fm = f"{hc['delivery']:%b %y}"
+        _fm = f"{hc['delivery']:%b-%y}"
         own_ok = len(hc["own"]) >= 2 and hc["own"].index[-1] == last_day
         if t == front and own_ok:
             # The series shows the front contract, but on a roll day (or with a roll in the last 5 days) its 1-day and
@@ -653,14 +653,14 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         elif own_ok:
             price, own_used, shown_sym = hc["own"], True, front
             early_note = (f"Yahoo Finance's continuous series (`{ticker}`) shows the "
-                          f"{contract_delivery(t, root):%b %y} contract on {last_day:%d %b}, while the front month by "
+                          f"{contract_delivery(t, root):%b-%y} contract on {last_day:%d %b}, while the front month by "
                           f"the exchange expiry rule is {_fm}, trading until {hc['expiry']:%d %b}. "
                           if t is not None else "") + f"The figures above are the {_fm} contract's own prices."
         elif t is not None:
             shown_sym = t
             _ol = (f" Its last price on Yahoo Finance is {float(hc['own'].iloc[-1]):.2f} on "
                    f"{hc['own'].index[-1]:%d %b}." if len(hc["own"]) else "")
-            early_note = (f"The figures above are the {contract_delivery(t, root):%b %y} contract, which Yahoo "
+            early_note = (f"The figures above are the {contract_delivery(t, root):%b-%y} contract, which Yahoo "
                           f"Finance's continuous series (`{ticker}`) shows on {last_day:%d %b}. The front month by the "
                           f"exchange expiry rule is {_fm}, trading until {hc['expiry']:%d %b}, and it has no price on "
                           f"Yahoo Finance for {last_day:%d %b}.{_ol}")
@@ -677,23 +677,23 @@ def show_price_header(core, ticker, name, unit, end_date, start):
             _own = _own[_own.index <= last_day]
             if len(_own) >= 2 and _own.index[-1] == last_day:
                 price, own_used = _own, True   # the shown contract's own moves, not the gap between two contracts
-                _hg_own = f" The changes above are the {_hi['shown']:%b %y} contract's own."
+                _hg_own = f" The changes above are the {_hi['shown']:%b-%y} contract's own."
         _f = _hi['front']
         if _f is not None and _hi['shown'] and _hi['shown'] != _f and len(_hi['own']) and _hi['own'].index[-1] == last_day:
-            _hg_note = (f"Yahoo Finance's series shows the {_hi['shown']:%b %y} contract on {last_day:%d %b}; the front "
-                        f"month, {_f:%b %y}, is in its delivery month, trades until {hg_expiry(_f):%d %b} and settled "
+            _hg_note = (f"Yahoo Finance's series shows the {_hi['shown']:%b-%y} contract on {last_day:%d %b}; the front "
+                        f"month, {_f:%b-%y}, is in its delivery month, trades until {hg_expiry(_f):%d %b} and settled "
                         f"{float(_hi['own'].iloc[-1]):.4f}." + _hg_own)
         elif _f is not None and _f.month == last_day.month and _f.year == last_day.year:
-            _hg_note = (f"{_f:%b %y} is in its delivery month (trading until {hg_expiry(_f):%d %b})"
-                        + (f"; the most active contract, {_hi['active'][0]:%b %y}, settled {_hi['active'][1]:.4f}."
+            _hg_note = (f"{_f:%b-%y} is in its delivery month (trading until {hg_expiry(_f):%d %b})"
+                        + (f"; the most active contract, {_hi['active'][0]:%b-%y}, settled {_hi['active'][1]:.4f}."
                            if _hi['active'] and _hi['active'][0] != _f else "."))
     last = float(price.iloc[-1])
     ret_1 = pct_change_defined(last, float(price.iloc[-2]))
     ret_5 = pct_change_defined(last, float(price.iloc[-6])) if len(price) >= 6 else None
     _nonpos = [d for d in price.index[-6:] if float(price.loc[d]) <= 0]
     _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
-    _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b %y} contract ({last_day:%d %b})" if shown_sym
-              else f"{_kind}, {_hg_month:%b %y} contract ({last_day:%d %b})" if _hg_month
+    _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b-%y} contract ({last_day:%d %b})" if shown_sym
+              else f"{_kind}, {_hg_month:%b-%y} contract ({last_day:%d %b})" if _hg_month
               else f"{_kind} ({last_day:%d %b})")
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
@@ -708,7 +708,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         _sw = [d for d in rolls if len(price) >= 6 and d > price.index[-6]] if not early_note else []
         if _sw:
             early_note = (f"Yahoo Finance's continuous series (`{ticker}`) switched to the "
-                          f"{contract_delivery(shown_sym, root):%b %y} contract on {_sw[-1]:%d %b}. The changes above "
+                          f"{contract_delivery(shown_sym, root):%b-%y} contract on {_sw[-1]:%d %b}. The changes above "
                           "are that contract's own, not the series', which includes the price gap between two "
                           "contracts.")
         rolls = []
@@ -733,7 +733,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
             _c = shared_download(ticker, start)[rc['rolls'][-1][1]].dropna()
             _c = _c[_c.index <= last_day]
             if price.index[-6] in _c.index:
-                _own = (f" The {contract_delivery(rc['rolls'][-1][1], CURVE_ROOTS[ticker][0]):%b %y} contract itself "
+                _own = (f" The {contract_delivery(rc['rolls'][-1][1], CURVE_ROOTS[ticker][0]):%b-%y} contract itself "
                         f"moved {(float(_c.iloc[-1]) / float(_c.loc[price.index[-6]]) - 1) * 100:+.2f}%.")
         except Exception:
             pass
@@ -1419,7 +1419,7 @@ def window_rolls(ticker, batch, window_returns):
 
 def _contract_month(sym, root):
     code = sym[len(root)]
-    return f"{dt.date(2000 + int(sym[len(root) + 1:len(root) + 3]), MONTH_CODES.index(code) + 1, 1):%b %y}"
+    return f"{dt.date(2000 + int(sym[len(root) + 1:len(root) + 3]), MONTH_CODES.index(code) + 1, 1):%b-%y}"
 
 
 def _day_ranges(days, index):
@@ -1537,7 +1537,7 @@ def roll_line(ticker, rc):
             exp = contract_expiry(root, prev)
         except Exception:
             return ""
-        return (f", which `{ticker}` switched to before the {prev:%b %y} contract stops trading on {exp:%d %b}"
+        return (f", which `{ticker}` switched to before the {prev:%b-%y} contract stops trading on {exp:%d %b}"
                 if pd.Timestamp(t).normalize() < pd.Timestamp(exp).normalize() else "")
     bits = [f"{pd.Timestamp(t):%d %b %Y} (to the {_contract_month(m, root)} contract{_early(t, m)}"
             + (", read from the latest price" if futures_row_state(t) != 'close' else "") + ")"
@@ -1574,7 +1574,7 @@ def rule_roll_sentence(cand):
     by_exp = {}
     for d, (m, exp) in sorted(cand.items()):
         by_exp.setdefault((m, exp), []).append(d)
-    bits = [f"the {m:%b %y} contract's last trading day was {exp:%d %b %Y}, so the series may have switched "
+    bits = [f"the {m:%b-%y} contract's last trading day was {exp:%d %b %Y}, so the series may have switched "
             "contract on " + " or ".join(f"{d:%d %b %Y}" for d in ds)
             for (m, exp), ds in by_exp.items()]
     return ("By the exchange rule, " + "; ".join(bits) + " (not verified: the expired contract is no longer listed "
@@ -1999,9 +1999,9 @@ def price_position_line(pos, dec=2, level_name="the pre-war level"):
         return (a / b - 1) * 100
     parts = ["at its 12-month high" if pos['last'] >= pos['hi'] else
              f"{abs(_pct(pos['last'], pos['hi'])):.0f}% below the 12-month high ({pos['hi']:.{dec}f}, "
-             f"{pos['hi_day']:%d %b %y})",
+             f"{pos['hi_day']:%d %b %Y})",
              "at its 12-month low" if pos['last'] <= pos['lo'] else
-             f"{_pct(pos['last'], pos['lo']):.0f}% above the low ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %y})"]
+             f"{_pct(pos['last'], pos['lo']):.0f}% above the low ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %Y})"]
     if pos['ref'] is not None:
         _w = _pct(pos['last'], pos['ref'])
         _what = "median close" if "Oct to Dec 2025" in level_name else "median close of Oct to Dec 2025"

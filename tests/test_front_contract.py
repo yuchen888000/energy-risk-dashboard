@@ -19,7 +19,7 @@ def _batch(days, cont, contracts):
 
 
 def test_header_contract_when_yahoo_rolled_early(monkeypatch):
-    # 24 Nov 2026: BZ=F already shows Feb 27 (BZG27), while Jan 27 (BZF27) trades until 30 Nov.
+    # 24 Nov 2026: BZ=F already shows Feb-27 (BZG27), while Jan-27 (BZF27) trades until 30 Nov.
     days = pd.bdate_range("2026-11-17", "2026-11-24")
     jan = np.linspace(93.1, 89.4, len(days))
     feb = jan - 2.6
@@ -133,9 +133,9 @@ def test_header_uses_the_front_contract_when_yahoo_rolled_early(monkeypatch):
     cont[-1] = feb[-1]
     batch = _batch(days, cont, {"BZF27.NYM": jan, "BZG27.NYM": feb})
     metrics, cap = _run_header(monkeypatch, batch)
-    assert metrics[0] == ("Latest price, Jan 27 contract (24 Nov)", "91.03 $/barrel")
+    assert metrics[0] == ("Latest price, Jan-27 contract (24 Nov)", "91.03 $/barrel")
     assert metrics[1][1] == f"{(jan[-1] / jan[-2] - 1) * 100:+.2f}%"
-    assert "shows the Feb 27 contract" in cap and "Jan 27 contract's own prices" in cap
+    assert "shows the Feb-27 contract" in cap and "Jan-27 contract's own prices" in cap
 
 
 def test_header_no_match_uses_the_front_contract_not_a_wrong_label(monkeypatch):
@@ -147,11 +147,11 @@ def test_header_no_match_uses_the_front_contract_not_a_wrong_label(monkeypatch):
     cont[-1] = 90.0
     batch = _batch(days, cont, {"BZF27.NYM": jan, "BZG27.NYM": jan - 2.6})
     metrics, cap = _run_header(monkeypatch, batch)
-    assert metrics[0] == ("Latest price, Jan 27 contract (24 Nov)", "91.03 $/barrel")
+    assert metrics[0] == ("Latest price, Jan-27 contract (24 Nov)", "91.03 $/barrel")
 
 
 def test_last_trade_of_another_contract_is_not_shown(monkeypatch):
-    # 23 Nov 2026: the hourly bars already show Feb 27 (86.72) while the daily close is Jan 27 (89.37).
+    # 23 Nov 2026: the hourly bars already show Feb-27 (86.72) while the daily close is Jan-27 (89.37).
     days = pd.bdate_range("2026-11-16", "2026-11-23")
     jan = np.linspace(93.14, 89.37, len(days))
     batch = _batch(days, jan, {"BZF27.NYM": jan, "BZG27.NYM": jan - 2.69})
@@ -162,11 +162,11 @@ def test_last_trade_of_another_contract_is_not_shown(monkeypatch):
 
 
 def test_series_return_on_a_roll_day_is_not_called_the_header_move():
-    # TTF on 24 Nov 2026: TTF=F +0.75% (Dec 26 on 23 Nov, Jan 27 on 24 Nov); Jan 27 itself +0.96%.
+    # TTF on 24 Nov 2026: TTF=F +0.75% (Dec-26 on 23 Nov, Jan-27 on 24 Nov); Jan-27 itself +0.96%.
     px = pd.Series([89.736, 90.405], index=pd.DatetimeIndex(["2026-11-23", "2026-11-24"]))
     rc = {"rolls": [(pd.Timestamp("2026-11-24"), "TTFF27.NYM", 0.0075, 0.0096)]}
     s = common.series_return_phrase("TTF=F", "2020-01-01", rc, px)
-    assert s.startswith("+0.75% on 24 Nov in `TTF=F`, which switched to the Jan 27 contract that day")
+    assert s.startswith("+0.75% on 24 Nov in `TTF=F`, which switched to the Jan-27 contract that day")
     assert s.endswith("that contract itself moved +0.96%")
     risk = open(os.path.join(HERE, "..", "views", "risk.py"), encoding="utf-8").read()
     assert "the page's latest price" not in risk and "common.series_return_phrase(" in risk
@@ -179,9 +179,9 @@ def test_header_uses_own_closes_when_series_shows_the_front_contract():
 
 
 def test_roll_line_says_when_yahoo_switched_early():
-    # Brent on 3 Dec 2026: BZ=F moved to Mar 27 while Feb 27 trades until 30 Dec.
+    # Brent on 3 Dec 2026: BZ=F moved to Mar-27 while Feb-27 trades until 30 Dec.
     rc = {"rolls": [(pd.Timestamp("2026-12-01"), "BZG27.NYM", 0, 0), (pd.Timestamp("2026-12-03"), "BZH27.NYM", 0, 0)],
           "unknown": [], "adjusted_vol": 2.69}
     s = common.roll_line("BZ=F", rc)
-    assert "01 Dec 2026 (to the Feb 27 contract)" in s
-    assert "which `BZ=F` switched to before the Feb 27 contract stops trading on 30 Dec" in s
+    assert "01 Dec 2026 (to the Feb-27 contract)" in s
+    assert "which `BZ=F` switched to before the Feb-27 contract stops trading on 30 Dec" in s

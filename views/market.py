@@ -786,7 +786,7 @@ def day_words(day, n=1):
     near = common.rule_roll_days(_ROLL_ROOT, span) if _ROLL_ROOT in ("CL", "TTF", "HO") else {}
     if near:
         m, exp = near[max(near)]
-        return (f", on or just after the {m:%b %y} contract's last trading day ({exp:%d %b}), so part of it may be "
+        return (f", on or just after the {m:%b-%y} contract's last trading day ({exp:%d %b}), so part of it may be "
                 "the gap between two contracts")
     return ""
 
