@@ -134,9 +134,22 @@ def test_market_page_wiring():
     assert "common.fit_garch(returns_clean, avg_vol)" in (ROOT / "views" / "risk.py").read_text(encoding="utf-8")
     # Headlines are filled after the checks: both GDELT calls come after the checks table.
     assert SRC.index("st.dataframe(check_tbl") < SRC.index("news_box:\n    news_rows = render_recent_news()")
-    assert SRC.index("st.dataframe(check_tbl") < SRC.index("render_country_news(selected_country)")
-    # "To watch" right under the price block, before the country section.
-    assert SRC.index("common.watch_line(commodity['ticker'])") < SRC.index('st.subheader("European Country Exposure")')
+    # The per-country headline block is gone (no content in 24 fetches of two audits, r/27).
+    assert "render_country_news" not in SRC
+    # Page order (rx-R2): conclusion with "To watch" first, then the checks, the headlines' place, and the country
+    # exposure folded at the bottom, before the export.
+    order = [SRC.index("conclusion_box = st.container()"),
+             SRC.index("common.watch_line(commodity['ticker'])"),
+             SRC.index('st.subheader("Statistical Checks")'),
+             SRC.index("news_box = st.container()"),
+             SRC.index('with st.expander(f"Who is exposed:'),
+             SRC.index('st.subheader("Export Data")')]
+    assert order == sorted(order)
+    assert SRC.index("conclusion_box = st.container()") < SRC.index("common.show_price_header(")
+    # "To watch" is checked today, so it is not shown next to prices of an end date in the past.
+    assert '_watch = "" if _past_end else common.watch_line(commodity[\'ticker\'])' in SRC
+    # Without an API key the AI block is left out; the headline heading only comes with a list.
+    assert "AI summary not enabled" not in SRC
     assert "2x" not in SRC.split("# 4 and 5. Large 1-day")[1].split("check_tbl")[0]
 
 
