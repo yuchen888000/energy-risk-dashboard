@@ -122,7 +122,7 @@ def test_flat_garch_rule():
 
 def test_events_are_the_risk_page_events():
     ev = _chg["risk_page_events"](_COMS["WTI Crude Oil"])
-    assert ev[pd.Timestamp("2026-04-08")] == "US-Iran ceasefire (announced 7 Apr)"
+    assert ev[pd.Timestamp("2026-04-08")] == "US-Iran ceasefire (announced 07 Apr)"
     assert pd.Timestamp("2025-07-08") not in ev        # a copper event is not on the oil pages
     assert pd.Timestamp("2025-07-08") in _chg["risk_page_events"](_COMS["Copper (COMEX)"])
 

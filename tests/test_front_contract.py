@@ -122,7 +122,7 @@ def test_header_on_a_past_date_without_the_contracts(monkeypatch):
     hc = common.header_contract("BZ=F", days[0], days[-1])
     assert hc["own"].empty and hc["tracked"] is None
     metrics, _ = _run_header(monkeypatch, batch)
-    assert metrics[0] == ("Latest price (28 Nov)", "63.20 $/barrel")   # no contract named when none is known
+    assert metrics[0] == ("Close (28 Nov)", "63.20 $/barrel")   # no contract named when none is known
 
 
 def test_header_uses_the_front_contract_when_yahoo_rolled_early(monkeypatch):
@@ -133,7 +133,7 @@ def test_header_uses_the_front_contract_when_yahoo_rolled_early(monkeypatch):
     cont[-1] = feb[-1]
     batch = _batch(days, cont, {"BZF27.NYM": jan, "BZG27.NYM": feb})
     metrics, cap = _run_header(monkeypatch, batch)
-    assert metrics[0] == ("Latest price, Jan-27 contract (24 Nov)", "91.03 $/barrel")
+    assert metrics[0] == ("Close, Jan-27 contract (24 Nov)", "91.03 $/barrel")
     assert metrics[1][1] == f"{(jan[-1] / jan[-2] - 1) * 100:+.2f}%"
     assert "shows the Feb-27 contract" in cap and "Jan-27 contract's own prices" in cap
 
@@ -147,7 +147,7 @@ def test_header_no_match_uses_the_front_contract_not_a_wrong_label(monkeypatch):
     cont[-1] = 90.0
     batch = _batch(days, cont, {"BZF27.NYM": jan, "BZG27.NYM": jan - 2.6})
     metrics, cap = _run_header(monkeypatch, batch)
-    assert metrics[0] == ("Latest price, Jan-27 contract (24 Nov)", "91.03 $/barrel")
+    assert metrics[0] == ("Close, Jan-27 contract (24 Nov)", "91.03 $/barrel")
 
 
 def test_last_trade_of_another_contract_is_not_shown(monkeypatch):

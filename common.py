@@ -803,7 +803,7 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     ret_1 = pct_change_defined(last, float(price.iloc[-2]))
     ret_5 = pct_change_defined(last, float(price.iloc[-6])) if len(price) >= 6 else None
     _nonpos = [d for d in price.index[-6:] if float(price.loc[d]) <= 0]
-    _kind = "Settlement" if ticker in SETTLED_ONLY else "Latest price"
+    _kind = price_kind(ticker, end_date, last_day)
     _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b-%y} contract ({last_day:%d %b})" if shown_sym
               else f"{_kind}, {_hg_month:%b-%y} contract ({last_day:%d %b})" if _hg_month
               else f"{_kind} ({last_day:%d %b})")
@@ -813,10 +813,10 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         _span1 = missing_rows_span(price)
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
-    c2.metric(f"1-day change (from {price.index[-2]:%d %b})", "n/a" if ret_1 is None else f"{ret_1:+.2f}%",
+    c2.metric(f"1-day change to {last_day:%d %b} (from {price.index[-2]:%d %b})", "n/a" if ret_1 is None else f"{ret_1:+.2f}%",
               help=(f"Yahoo Finance shows {untraded_words(_span1, last_day)}." if _span1 else None))
     if len(price) >= 6:
-        c3.metric(f"5-day change (from {price.index[-6]:%d %b})", "n/a" if ret_5 is None else f"{ret_5:+.2f}%")
+        c3.metric(f"5-day change to {last_day:%d %b} (from {price.index[-6]:%d %b})", "n/a" if ret_5 is None else f"{ret_5:+.2f}%")
     rc = core.get('rolls')
     rolls = [pd.Timestamp(r[0]) for r in rc['rolls']] if rc and rc.get('rolls') else []
     if own_used:
@@ -910,8 +910,8 @@ def show_price_header(core, ticker, name, unit, end_date, start):
         fold_caption(_zv_line, fold=False)
     var_99 = core.get('var_99')
     if var_99 is not None and ret_1 is not None and ret_1 < var_99 and last_day not in rolls:
-        st.markdown(f"⚠️ **{name} fell {abs(ret_1):.2f}% on {last_day:%d %b}**, beyond its 1-day VaR 99% of "
-                    f"{var_99:.2f}% (last {core['var_days']} trading days).")
+        st.markdown(f"⚠️ **{name} fell {abs(ret_1):.2f}% on {last_day:%d %b}**, more than its 1-day VaR 99% of "
+                    f"{abs(var_99):.2f}% (last {core['var_days']} trading days).")
     return dict(last=last, day=last_day)
 
 
@@ -1821,7 +1821,7 @@ def vol_summary(core, name=None, with_roll=False, past_end=False, today=None):
         _overlap = ("; the latest 30-day window overlaps that quarter, so the multiple partly compares the "
                     "quarter with itself" if _first <= PREWAR_END else "")
         detail_ai += (f"Q4 2025 level: {_lvl}, the median of Oct to Dec 2025"
-                      + ("" if before_strikes else ", the last full quarter before the strikes on Iran on 28 Feb 2026")
+                      + ("" if before_strikes else ", the last full quarter before the 2026 Iran war, which began with the US-Israeli strikes on Iran (28 Feb 2026)")
                       + f"{_overlap}. ")
         detail += detail_ai
     elif ctx['prewar_incomplete']:
@@ -2003,7 +2003,33 @@ def last_value_note(ticker, end_date, last_day, now=None):
                     "session rather than the close (the London Stock Exchange trades from 08:00 to 16:30 London "
                     "time), so it can change within the hour.")
         return " The last value is the latest close on Yahoo Finance (London Stock Exchange)."
+    if ticker.endswith(".MI") and milan_session_row(last_day, now):
+        return (f" The last value, of {pd.Timestamp(last_day):%d %b}, is a price during today's Borsa Italiana "
+                "session (09:04 to 17:30 Berlin time, closing auction to 17:35), not the close, so it can change "
+                "within the hour.")
     return " The last value is the latest close."
+
+
+def milan_session_row(day, now=None):
+    """True when a Borsa Italiana row dated `day` (the carbon ETC's euro line, CARB.MI) is of today's date and it is
+    before 17:45 Berlin time: ETFplus trades continuously from 09:04 to 17:30 with a closing auction to 17:35
+    (borsaitaliana.it, ETC and ETN trading and orders, read 21 Dec 2026; Milan and Berlin share a time zone), so
+    Yahoo's row for today is an intraday price until the close is in. 17:45 leaves time for Yahoo's update."""
+    now = pd.Timestamp.now(tz="Europe/Berlin") if now is None else pd.Timestamp(now)
+    if now.tzinfo is None:
+        now = now.tz_localize("UTC")
+    b = now.tz_convert("Europe/Berlin")
+    return pd.Timestamp(day).normalize() == pd.Timestamp(b.date()) and (b.hour, b.minute) < (17, 45)
+
+
+def price_kind(ticker, end_date, last_day, now=None):
+    """The label of the last price (Lead decision 5, 21 Dec 2026): "Settlement" for a settled-only series, "Close"
+    for a finished day, "Latest price" only for a session not yet closed (a futures row that is 'live' or
+    'unsettled', a carbon ETC row during its exchange session)."""
+    if ticker in SETTLED_ONLY:
+        return "Settlement"
+    note = last_value_note(ticker, end_date, last_day, now)
+    return "Latest price" if note and "latest close" not in note else "Close"
 
 
 LONDON = ZoneInfo("Europe/London")
@@ -3421,6 +3447,29 @@ def book_panel_tickers(carbon_short, carbon_ticker):
     return {BOOK_GAS: "TTF=F", carbon_short: BOOK_EUR_LINE.get(carbon_ticker, carbon_ticker)}
 
 
+def book_day_sentence(prices, day):
+    """Why the book's date can differ from a price header on the same page (coordinator note, 21 Dec 2026): the book
+    is valued on `day`, the last day every position has a price, while a header shows its own series' last day.
+    `prices` maps position name -> price series. For each later day on which some position has a price and another
+    has none, names the position without one: "The book is valued on 17 Dec 2026, the last day every position has
+    a price: EU Carbon ETC has none for 18 Dec, TTF Natural Gas none for 21 Dec." '' when no position has a later
+    price."""
+    day = pd.Timestamp(day).normalize()
+    idx = {k: pd.DatetimeIndex(pd.Series(v, dtype=float).dropna().index).normalize() for k, v in prices.items()}
+    later = sorted({d for ix in idx.values() for d in ix if d > day})
+    later = [d for d in later if not all(d in ix for ix in idx.values())]
+    if not later:
+        return ""
+
+    def _days(ds):
+        ws = [f"{d:%d %b}" for d in ds]
+        return ws[0] if len(ws) == 1 else ", ".join(ws[:-1]) + " and " + ws[-1]
+    miss = {k: [d for d in later if d not in ix] for k, ix in idx.items()}
+    order = sorted((k for k in miss if miss[k]), key=lambda k: miss[k][0])
+    parts = [f"{k} {'has none' if i == 0 else 'none'} for {_days(miss[k])}" for i, k in enumerate(order)]
+    return f"The book is valued on {day:%d %b %Y}, the last day every position has a price: {', '.join(parts)}."
+
+
 def book_sizes(gas_eur, gas_price, eua_price, carbon_short, ef=None):
     """The book's two positions from the gas bought: `gas_eur` euros of TTF at `gas_price` (EUR/MWh) is gas_eur /
     gas_price MWh; the carbon for it is MWh x GAS_EF tonnes, bought for tonnes x `eua_price` (EUR/t) euros in EU Carbon
@@ -3641,7 +3690,7 @@ def diversification_check(rets, positions, stress=None, window=VAR_WINDOW, short
     ratio V30 / V250 - 1 with that day's own 250-day volatilities and its own 30-row and 250-row correlations, and
     each pair's 30-row correlation; today's values are the last ones. WARNING when today's ratio is above its 95th
     percentile; a pair is outside when its 30-day correlation is above its 95th or below its 5th percentile, and
-    adverse when that side raises the book's variance (same-sign positions above, opposite-sign below). WATCH when
+    adverse when that side raises the book's variance (same-sign positions above, opposite-sign below). CAUTION when
     WARNING is off and a pair is adverse. With fewer than `min_hist` values nothing is judged.
 
     Returns None for fewer than two positions or fewer than `window` rows."""
@@ -4226,7 +4275,7 @@ def reverse_unreachable(names, rev, summ=None):
     and whether it is beyond the leg's worst 10-day rise in the data (`summ`)."""
     w, loss = np.asarray(rev["w"], float), rev["loss"]
     if (w >= 0).all() and w.sum() < loss:
-        return (f"The book is long only, €{w.sum() / 1e6:,.1f}m in all, so with fixed quantities no move loses the "
+        return (f"The book is long only, €{w.sum() / 1e6:,.1f}m in all, so with fixed quantities no move reaches the "
                 f"€{loss / 1e6:,.1f}m 10-day loss limit.")
     below = [k for k, r in zip(names, rev["r"]) if r <= -1]
     if below:
@@ -4339,10 +4388,10 @@ def summary_lines(worst, n_left_out, loss_limit, placeholder, rev, names, dmax, 
             over = bool(beyond_history(names, rev["r"], summ))
             above = -worst["pnl"] > loss_limit
             lines.append(
-                ("So the 10-day loss limit is lost only with the scenario's combination of moves. Along the "
+                ("So the 10-day loss limit is reached only with the scenario's combination of moves. Along the "
                  "positions' usual co-movement it takes a move larger than any in the data." if above and over else
-                 "Both agree: moves of a size the data has seen can lose the 10-day loss limit." if above else
-                 "Both agree: no 10-day scenario loses the 10-day loss limit, and the reverse test needs a move "
+                 "Both agree: moves of a size the data has seen can reach the 10-day loss limit." if above else
+                 "Both agree: no 10-day scenario reaches the 10-day loss limit, and the reverse test needs a move "
                  "larger than any in the data." if over else
                  "The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it with moves "
                  "the data has seen, combined in a way no scenario covers."))

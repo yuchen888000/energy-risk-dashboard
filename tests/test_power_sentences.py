@@ -52,7 +52,7 @@ def test_eua_past_pause_from_data():
 # ─── Item 10: date range messages ───
 @pytest.mark.parametrize("start, end, words", [
     (D(2026, 12, 18), D(2026, 12, 1), "The start date is after the end date."),
-    (D(2017, 1, 1), D(2019, 12, 31), "German power prices on this page start on 1 Jan 2020."),
+    (D(2017, 1, 1), D(2019, 12, 31), "German power prices on this page start on 01 Jan 2020."),
     (D(2027, 1, 5), D(2027, 3, 1), "The start date is after today (20 Dec 2026), so there are no prices yet."),
 ])
 def test_date_problem(start, end, words):
@@ -120,11 +120,11 @@ def test_coal_sentence_last_30_days():
     s = _ns["_coal_sentence"](mix, b)
     assert s.startswith("In the 30 days to 17 Dec, gas made 22% of Germany's public net generation, lignite 16%, hard "
                         "coal 9%, oil under 1% (Energy-Charts).")
-    assert s.endswith(" In the last 30 days 30% of weekday delivery periods were priced below the 50% plant's cost, but "
-                      "only 7% below a 60% plant's. In those periods wind averaged 27.5 GW (16.9 GW in the rest), and gas plants "
+    assert s.endswith(" In the last 30 days 30% of weekday delivery periods were priced below the cost at 50%, but "
+                      "only 7% below the cost at 60%. In those periods wind averaged 27.5 GW (16.9 GW in the rest), and gas plants "
                       "still produced at least 5.7 GW.")
     assert "stay off" not in s and "price-setter's margin" not in s and "coal price" not in s
-    assert "below the 50% plant's cost" not in _ns["_coal_sentence"](mix)   # no price data: no share
+    assert "below the cost at 50%" not in _ns["_coal_sentence"](mix)   # no price data: no share
     # Wind not named when it was not at least 1 GW higher in those periods.
     s2 = _ns["_coal_sentence"](mix, dict(b, wind_below=17.0))
     assert "wind" not in s2.split("(Energy-Charts).")[1] and "In those periods gas plants still produced at least 5.7 GW." in s2
@@ -153,7 +153,7 @@ def test_driver_sentence_names_the_leg_that_moved():
     s = _ns["_driver_sentence"](125.4, 7.2, 0.55, 30)
     assert s == ("The spread follows the power price: in the last 30 day-on-day changes the standard deviation was "
                  "125 €/MWh for peak power, 7 for the fuel cost and 0.6 for the carbon cost.")
-    assert _ns["_driver_sentence"](5.0, 9.0, 0.5, 30).startswith("The spread follows the gas price")
+    assert _ns["_driver_sentence"](5.0, 9.0, 0.5, 30).startswith("The spread follows the fuel cost")
 
 
 def test_wind_sentence_counts_moves_against_wind():
@@ -196,7 +196,7 @@ def test_summary_is_built_from_the_figures():
     assert s == ("**Does a German gas plant cover its fuel and carbon cost on Mon 21 Dec?** Yes: over the peak block the "
                  "spread at 50% efficiency (HHV) is +47.77 €/MWh. That is higher than on 89% of delivery days. A 1-in-20 "
                  "day-on-day fall is 71.08 €/MWh over the last 250 changes and 110.65 in the worst 12 months since 2020 "
-                 "(Jan 2022 to Jan 2023). Watch: EEX auctions resume Thu 07 Jan 2027; TTF Jan-27 expires Wed 30 Dec.")
+                 "(Jan 2022 to Jan 2023). To watch: EEX auctions resume Thu 07 Jan 2027; TTF Jan-27 expires Wed 30 Dec.")
     s = _ns["_summary"](T("2026-12-16"), False, -5.61, "", 71.08, 250, None, [])
     assert s.startswith("**Did a German gas plant cover its fuel and carbon cost on Wed 16 Dec?** No:")
     assert "was -5.61" in s and "worst 12 months" not in s and "Watch" not in s
@@ -268,8 +268,8 @@ def test_gas_weighted_below_baseload():
 def test_backtest_sentence_flexible_plant_without_a_larger_stress_figure():
     # 21 Dec 2026 (audit r5/26 #3): the flexible plant's stress period is the last 250 changes themselves.
     s = _ns["_backtest_sentence"](20, 250, 20, 250, True, True, True)
-    assert s == ("Backtest: the 1-in-20 fall was exceeded on 20 of the last 250 changes for the spread and 20 of 250 "
-                 "for the flexible plant, against about 12 expected; it has run too small. For the spread the stress "
+    assert s == ("Backtest: 20 exceptions (a fall larger than the 1-in-20 fall) in the last 250 changes for the "
+                 "spread and 20 of 250 for the flexible plant, against about 12 expected; it has run too small. For the spread the stress "
                  "figure below is the prudent one.")
     assert _ns["_backtest_sentence"](20, 250, 20, 250, True, True, False).endswith(
         "so the stress figures below are the prudent ones.")
@@ -283,8 +283,8 @@ def test_hedge_sentence_power_sold_gas_leg_is_the_whole_exposure():
     s = _ns["_hedge_sentence"](T("2027-01-01"), T("2027-01-01"), True, 5, T("2026-12-21"), False,
                                (0.4112, 36, T("2026-11-01"), ""))
     assert s == ("A plant that has sold January power forward buys the gas on TTF Jan-27, the front month. What if it "
-                 "waits 5 business days instead of buying on Mon 21 Dec? With its power sold, the gas leg below is its "
-                 "whole exposure. Only if it also waits to sell the power do the legs partly offset: day-ahead peak "
+                 "waits 5 business days instead of buying on Mon 21 Dec? With its power sold, the gas purchase below is its "
+                 "whole exposure. Only if it also waits to sell the power do the two partly offset: day-ahead peak "
                  "power and TTF have a correlation of 0.41 (monthly changes, 36 months to Nov 2026). Forward power "
                  "is not measured here.")
     assert "smaller" not in s

@@ -405,7 +405,7 @@ def _texts():
         out.append(common.favourable_pairs_sentence(dc, pos))
         for p in dc["pairs"]:
             out.append(common.pair_sentence(p, pos))
-    # A WATCH box: one adverse pair, no WARNING.
+    # A CAUTION box: one adverse pair, no WARNING.
     dc = common.diversification_check(r, {"A": 10e6, "B": 8e6, "C": 1e6})
     dc = dict(dc, warning=False, watch=True)
     dc["pairs"] = [dict(p, adverse=True, side="above") for p in dc["pairs"][:1]]
@@ -436,7 +436,7 @@ def test_summary_says_when_the_loss_is_out_of_reach():
     rv = common.reverse_stress(_cov3(), np.array([1e6, 0.1e6, 0.1e6]), 30e6)
     line = common.summary_lines(None, 0, 30e6, False, rv, ["a", "b", "c"], 5.0,
                                 pd.Timestamp("2022-03-08"))[0]
-    assert line == ("The book is long only, €1.2m in all, so with fixed quantities no move loses the €30.0m 10-day "
+    assert line == ("The book is long only, €1.2m in all, so with fixed quantities no move reaches the €30.0m 10-day "
                     "loss limit.")
     assert "%" not in line
     # Long and short, a leg below -100% along the most plausible direction (WTI long, Brent short).
@@ -598,10 +598,10 @@ def test_summary_says_how_the_scenarios_and_the_reverse_test_fit():
     names = ["TTF Natural Gas", "Brent Crude Oil", "EU Carbon ETC"]
     below = dict(name="TTF Natural Gas fall", type="single factor", horizon="10 days", pnl=-5.76e6, days=10)
     last = common.summary_lines(below, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("Both agree: no 10-day scenario loses the 10-day loss limit")
+    assert last.startswith("Both agree: no 10-day scenario reaches the 10-day loss limit")
     above = dict(below, pnl=-9.39e6)
     last = common.summary_lines(above, 0, 7.5e6, True, _rev_ttf(), names, 6.1, None, summ=_SUMM_TTF)[-1]
-    assert last.startswith("So the 10-day loss limit is lost only with the scenario's combination of moves")
+    assert last.startswith("So the 10-day loss limit is reached only with the scenario's combination of moves")
     inside = dict(_rev_ttf(), r=np.array([-0.5, -0.007, 0.017]))
     last = common.summary_lines(below, 0, 7.5e6, True, inside, names, 6.1, None, summ=_SUMM_TTF)[-1]
     assert last.startswith("The 10-day scenarios stay within the 10-day loss limit, but the reverse test reaches it")

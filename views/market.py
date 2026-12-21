@@ -109,12 +109,12 @@ with st.sidebar.expander("Methodology: Market page"):
       95th percentile range over its last 750 values, and 1-day and 5-day changes beyond the
       1st or 99th percentile of the same changes in that window, in either direction (Brent roll
       days excluded). A contract roll line shows only when the roll moves the 30-day volatility by more than one
-      point, as on the Risk page; otherwise it is in the method note. The 1-day and 5-day changes judged are those of the price header. The two
+      point, as on the Risk page; otherwise it is in the method note. The 1-day and 5-day changes judged are those of the price header, up to the last day the statistics use. The two
       GARCH checks show n/a when the fitted model barely reacts to new returns (alpha below 0.01).
       Nothing after the end date is used. Each check shows on how many of the last 252 trading
       days with a price it fired, and the dates those 252 days run from and to. With fewer than 20 returns in the latest
       30-day window (after a suspension) the volatility checks give no value.
-    - **AI interpretation** (optional): the statistics on this page summarised in three
+    - **AI summary of the statistics** (optional): the statistics on this page summarised in three
       sentences by Claude via the Anthropic API. It sees no fundamentals. A fixed rule removes
       a sentence that asks the reader to watch whether a value moves past a level it is
       already past, when the level is written as a number as on this page (annualised or
@@ -123,7 +123,7 @@ with st.sidebar.expander("Methodology: Market page"):
       end date in the past no event after that date.
     """)
 
-st.title("Market Intelligence")
+st.title("Market: Checks and Headlines")
 
 if "TTF=F" in (commodity['ticker'], COMPARE_TICKER):
     common.show_saved_copy_note(start_date)
@@ -247,11 +247,12 @@ def near_line(c, share=NEAR_SHARE):
     return thr != 0 and abs(c['latest'] - thr) <= share * abs(thr)
 
 
-def unusual_sentence(c1, c5, span, subject="", span1=""):
+def unusual_sentence(c1, c5, span, subject="", span1="", to_day=""):
     """The one-line answer under the price: is the latest 1-day or 5-day change unusual for the window `span`. A
     change within NEAR_SHARE of its threshold gets "Close to the line" instead of a flat No or Yes. `subject` opens
     the body ("On the euro line (CARB.MI, 26.89 EUR), "); `span1` follows the 1-day change when it covers more than one
-    day (common.untraded_words)."""
+    day (common.untraded_words). `to_day` ("18 Dec") names the end date of the changes when the price block above
+    shows a later day, so the two pairs of changes on the page each carry their end date."""
     named = [(lbl, c) for lbl, c in (("1-day", c1), ("5-day", c5)) if c is not None and c['latest'] is not None]
     if not named:
         return ""
@@ -266,7 +267,7 @@ def unusual_sentence(c1, c5, span, subject="", span1=""):
     def _at(c):
         w = rank_words(c)
         return f"is {w}" if w.startswith(("below", "above")) else f"is at {w}"
-    body = subject + ", ".join(f"the {lbl} change ({c['latest']:+.2f}%"
+    body = subject + ", ".join(f"the {lbl} change{f' to {to_day}' if to_day else ''} ({c['latest']:+.2f}%"
                                + (f", {span1}" if lbl == "1-day" and span1 else "") + f") {_at(c)} of {lbl} changes"
                                for lbl, c in named) + f" over {span}."
     # The bands only for a change that fires or is close to the line: the table below gives every band, and a flat
@@ -334,15 +335,17 @@ if EUR_CHECKS:
                 + (", no trade that day either" if _eur_no_trade else "") + "), ")
 _span1 = (common.untraded_words(_hm['span_1'], _hm['day'])
           if _same_day and _hm.get('span_1') and not _hm.get('roll_1') else "")
-_unusual = unusual_sentence(chk1, chk5, _ref_span, _subject, _span1)
+# The changes judged end on the checks' last day; when the price block shows a later day, both name their end date.
+_checks_day = pd.Timestamp(ref3y['end'])
+_other_day = _header is not None and pd.Timestamp(_header['day']) != _checks_day
+_unusual = unusual_sentence(chk1, chk5, _ref_span, _subject, _span1,
+                            to_day=f"{_checks_day:%d %b}" if _other_day else "")
 # A dated event of the Risk page's list in the 5 days judged: the only "why" the page states as fact.
 _ev5 = [(d, EVENTS[d]) for d in ref3y['rets'].index[-5:].normalize() if d in EVENTS]
 _why = f" Dated event in these 5 days, {_ev5[-1][0]:%d %b}: {_ev5[-1][1]}." if _ev5 else ""
 # The judged changes are of another day than the price block when the checks stop at the last settlement.
-_judged_day = ("" if _same_day or not _unusual or (_header is not None and pd.Timestamp(_header['day'])
-                                                    == pd.Timestamp(ref3y['end']))
-               else f" The checks judge the changes to {pd.Timestamp(ref3y['end']):%d %b}, "
-               "the last day the statistics use.")
+_judged_day = ("" if _same_day or not _unusual or not _other_day
+               else f" {_checks_day:%d %b} is the last day the statistics use.")
 _price_lead = ""
 if _header is not None:
     _tk = commodity['ticker']
@@ -415,7 +418,7 @@ def why_sentence(tk, price, ret5):
             return ""
         _to = lambda x: f" to {x[1]:%d %b}" if x[1] != last else ""
         out = f" Same 5 days: Brent {bz[0]:+.2f}%{_to(bz)}" + (
-            f", carbon ({common.eur_line(CARBON_TICKER)}) {cb[0]:+.2f}%{_to(cb)}" if cb else "")
+            f", {ctx.carbon['short']} {cb[0]:+.2f}%{_to(cb)}" if cb else "")
         if abs(ret5) >= 1:
             _with = bz[0] * ret5 > 0 and abs(bz[0]) >= abs(ret5) / 2
             out += f", so gas moved {'with oil' if _with else 'on its own'}"
@@ -781,7 +784,7 @@ def dedup_key(text):
 
 # GDELT asks for a citation and a link wherever its data are used (news_data.py).
 GDELT_NOTE = ("Source: the GDELT Project (https://www.gdeltproject.org/), English-language sources; the time is "
-              "when GDELT first saw the article (UTC).")
+              "when GDELT first saw the article (Berlin time).")
 
 
 @st.cache_data(ttl=7200, show_spinner="Fetching headlines from GDELT...")
@@ -801,7 +804,13 @@ def gdelt_try(query, days):
         if prev is None:
             return [], str(e), ""
         fetched_at, arts = prev
-        return arts, "", f"{e} just now; these are the headlines it returned at {fetched_at:%d %b %H:%M} UTC."
+        return arts, "", f"{e} just now; these are the headlines it returned at {_berlin(fetched_at):%d %b %H:%M} Berlin time."
+
+
+def _berlin(t):
+    """A GDELT time (UTC) in Berlin time, the page's one time zone."""
+    t = pd.Timestamp(t)
+    return (t if t.tzinfo else t.tz_localize("UTC")).tz_convert("Europe/Berlin")
 
 
 def headline_list_md(rows):
@@ -810,7 +819,7 @@ def headline_list_md(rows):
     for a in rows:
         url = a['url'].replace('(', '%28').replace(')', '%29').replace(' ', '%20')
         head = f"[{md_text(a['title'])}]({url})" if url.startswith('http') else md_text(a['title'])
-        out.append(f"- {head} · *{md_text(a['domain'])}, {a['seen']:%d %b %H:%M} UTC*")
+        out.append(f"- {head} · *{md_text(a['domain'])}, {_berlin(a['seen']):%d %b %H:%M} Berlin time*")
     return "\n".join(out)
 
 
@@ -1006,19 +1015,19 @@ def _ann_pair(latest, thr):
 
 _hi_now, _hi_thr = _ann_pair(latest_vol, vol_hi)
 _lo_now, _lo_thr = _ann_pair(latest_vol, vol_lo)
-checks.append(("Volatility spike", f"30-day vol above {_hi_thr} ({VOL_HI_PCT}th pct)",
+checks.append(("Volatility spike", f"30-day volatility above {_hi_thr} ({VOL_HI_PCT}th percentile)",
                _hi_now, None if latest_vol is None else latest_vol > vol_hi, f"{n_hi} of {len(vol_last)}"))
-checks.append(("Unusual calm", f"30-day vol below {_lo_thr} ({VOL_LO_PCT}th pct)",
+checks.append(("Unusual calm", f"30-day volatility below {_lo_thr} ({VOL_LO_PCT}th percentile)",
                _lo_now, None if latest_vol is None else latest_vol < vol_lo, f"{n_lo} of {len(vol_last)}"))
 if latest_vol is None:
     pass
 elif latest_vol > vol_hi:
-    anomalies.append({'level': '🟡 WARNING', 'type': 'Volatility Spike',
+    anomalies.append({'level': '🟡 WARNING', 'type': 'Volatility spike',
                       'detail': (f'30-day volatility of daily returns is {common.fmt_vol(latest_vol)}, above the '
                                  f'{VOL_HI_PCT}th percentile of {ref_name} ({common.fmt_vol(vol_hi)}); it sits at '
                                  f'the {vol_pctile:.0f}th percentile of that window. Fired on {n_hi} {_of}.')})
 elif latest_vol < vol_lo:
-    anomalies.append({'level': '🔵 WATCH', 'type': 'Unusual Calm',
+    anomalies.append({'level': '🔵 CAUTION', 'type': 'Unusual calm',
                       'detail': (f'30-day volatility of daily returns is {common.fmt_vol(latest_vol)}, below the '
                                  f'{VOL_LO_PCT}th percentile of {ref_name} ({common.fmt_vol(vol_lo)}). Low volatility '
                                  'describes recent price moves only; it does not mean low risk. Fired on '
@@ -1030,10 +1039,10 @@ elif latest_vol < vol_lo:
 garch_flat = garch_is_flat(garch, GARCH_MIN_ALPHA)
 if garch is not None and garch_ref and garch_flat:
     _flat = f"n/a (alpha {garch['params']['alpha[1]']:.3f}: the fit does not react to new returns)"
-    checks.append(("GARCH forecast high", f"Day-10 daily vol forecast above {common.fmt_vol(GARCH_HI * garch_ref)} "
-                   f"({GARCH_HI:.1f}x {ref_short} mean)", _flat, None, "n/a"))
-    checks.append(("GARCH forecast low", f"Day-10 daily vol forecast below {common.fmt_vol(GARCH_LO * garch_ref)} "
-                   f"({GARCH_LO:.1f}x {ref_short} mean)", _flat, None, "n/a"))
+    checks.append(("GARCH forecast high", f"GARCH day-10 forecast above {common.fmt_vol(GARCH_HI * garch_ref)} "
+                   f"({GARCH_HI:.1f}x {ref_short} average)", _flat, None, "n/a"))
+    checks.append(("GARCH forecast low", f"GARCH day-10 forecast below {common.fmt_vol(GARCH_LO * garch_ref)} "
+                   f"({GARCH_LO:.1f}x {ref_short} average)", _flat, None, "n/a"))
 elif garch is not None and garch_ref:
     g_path = garch_10d_path(garch)
     g_path = g_path[g_path.index >= _count_from]
@@ -1045,10 +1054,10 @@ elif garch is not None and garch_ref:
     # One decimal on the annualised figures when they would print the same (71% against 71%, TTF on 16 Dec 2026).
     _g_hi_now, _g_hi_thr = _ann_pair(garch_forecast_10d, GARCH_HI * garch_ref)
     _g_lo_now, _g_lo_thr = _ann_pair(garch_forecast_10d, GARCH_LO * garch_ref)
-    checks.append(("GARCH forecast high", f"Day-10 daily vol forecast above {_g_hi_thr} "
-                   f"({GARCH_HI:.1f}x {ref_short} mean)", _g_hi_now, g_ratio > GARCH_HI, f"{n_ghi} of {len(g_path)}"))
-    checks.append(("GARCH forecast low", f"Day-10 daily vol forecast below {_g_lo_thr} "
-                   f"({GARCH_LO:.1f}x {ref_short} mean)", _g_lo_now, g_ratio < GARCH_LO, f"{n_glo} of {len(g_path)}"))
+    checks.append(("GARCH forecast high", f"GARCH day-10 forecast above {_g_hi_thr} "
+                   f"({GARCH_HI:.1f}x {ref_short} average)", _g_hi_now, g_ratio > GARCH_HI, f"{n_ghi} of {len(g_path)}"))
+    checks.append(("GARCH forecast low", f"GARCH day-10 forecast below {_g_lo_thr} "
+                   f"({GARCH_LO:.1f}x {ref_short} average)", _g_lo_now, g_ratio < GARCH_LO, f"{n_glo} of {len(g_path)}"))
     _g_roll_note = ""
     if core.get('rolls') and core['rolls'].get('rolls'):
         _g_adj = common.roll_adjusted_garch(garch_returns, core['rolls']['rolls'], garch_ref)
@@ -1056,12 +1065,12 @@ elif garch is not None and garch_ref:
             _g_roll_note = (f" With the new contract's own return on the roll days of the last 30 days it is "
                             f"{common.fmt_vol(_g_adj['forecast_10d'])}.")
     if g_ratio > GARCH_HI:
-        anomalies.append({'level': '🟡 WARNING', 'type': f'GARCH Forecast More Than {(GARCH_HI - 1) * 100:.0f}% Above {ref_short.title()} Average',
+        anomalies.append({'level': '🟡 WARNING', 'type': 'GARCH forecast high',
                           'detail': (f'GARCH forecast of daily volatility on the 10th trading day ahead is '
                                      f'{common.fmt_vol(garch_forecast_10d)}, {(g_ratio - 1) * 100:.0f}% above the {garch_ref_name} '
                                      f'({common.fmt_vol(garch_ref)}). Fired on {n_ghi} {_g_of}.' + _g_roll_note)})
     elif g_ratio < GARCH_LO:
-        anomalies.append({'level': 'ℹ️ NOTE', 'type': f'GARCH Forecast More Than {(1 - GARCH_LO) * 100:.0f}% Below {ref_short.title()} Average',
+        anomalies.append({'level': 'ℹ️ NOTE', 'type': 'GARCH forecast low',
                           'detail': (f'GARCH forecast of daily volatility on the 10th trading day ahead is '
                                      f'{common.fmt_vol(garch_forecast_10d)}, {(1 - g_ratio) * 100:.0f}% below the {garch_ref_name} '
                                      f'({common.fmt_vol(garch_ref)}). Fired on {n_glo} {_g_of}. Low forecast '
@@ -1070,15 +1079,15 @@ elif garch is not None and garch_ref:
 # 3. Correlation outside its own 3-year range. With no latest figure the row shows n/a and does not fire.
 if has_corr_ref and not has_corr:
     n_corr = int(((corr_last > corr_hi) | (corr_last < corr_lo)).sum())
-    checks.append((f"Correlation with {compare_label}", f"30-day corr outside {corr_lo:.2f} to {corr_hi:.2f} "
-                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th pct)", "n/a", None, f"{n_corr} of {len(corr_last)}"))
+    checks.append((f"Correlation with {compare_label}", f"30-day correlation outside {corr_lo:.2f} to {corr_hi:.2f} "
+                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th percentile)", "n/a", None, f"{n_corr} of {len(corr_last)}"))
 if has_corr:
     corr_out = corr_now > corr_hi or corr_now < corr_lo
     n_corr = int(((corr_last > corr_hi) | (corr_last < corr_lo)).sum())
-    checks.append((f"Correlation with {compare_label}", f"30-day corr outside {corr_lo:.2f} to {corr_hi:.2f} "
-                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th pct)", f"{corr_now:.2f}", corr_out, f"{n_corr} of {len(corr_last)}"))
+    checks.append((f"Correlation with {compare_label}", f"30-day correlation outside {corr_lo:.2f} to {corr_hi:.2f} "
+                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th percentile)", f"{corr_now:.2f}", corr_out, f"{n_corr} of {len(corr_last)}"))
     if corr_out:
-        anomalies.append({'level': '🔵 WATCH', 'type': f'Correlation Outside {corr_short.title()} Range',
+        anomalies.append({'level': '🔵 CAUTION', 'type': f'Correlation with {compare_label}',
                           'detail': (f'30-day correlation of daily returns with {compare_label} is {corr_now:.2f}, '
                                      f'outside its {VOL_LO_PCT}th to {VOL_HI_PCT}th percentile range of {corr_name}: '
                                      f'{corr_lo:.2f} to {corr_hi:.2f}, median {corr_med:.2f}. Fired on {n_corr} '
@@ -1092,11 +1101,11 @@ for _lbl, _n, _c in (("1-day", 1, chk1), ("5-day", 5, chk5)):
         continue
     _on = (lambda d, n=_n: f"on {d:%d %b %Y}" if n == 1 else f"in the 5 days to {d:%d %b %Y}")
     checks.append((f"Large {_lbl} change", f"{_lbl} change below {_c['lo']:.2f}% or above {_c['hi']:+.2f}% "
-                   f"({MOVE_LO_PCT}st or {MOVE_HI_PCT}th pct)",
+                   f"({MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile)",
                    "n/a (a contract roll)" if _c['latest'] is None else f"{_c['latest']:+.2f}% ({rank_words(_c)})",
                    _c['fires'], f"{len(_c['beyond'])} of {_c['n_days']}"))
     if _c['fires']:
-        anomalies.append({'level': '🟡 WARNING', 'type': f'Large {_lbl} Change',
+        anomalies.append({'level': '🟡 WARNING', 'type': f'Large {_lbl} change',
                           'detail': (f"The {_lbl} change of {_c['latest']:+.2f}% {_on(_asof)}{day_words(_asof, _n)} is "
                                      f"beyond the {MOVE_LO_PCT}st or {MOVE_HI_PCT}th percentile of {_lbl} changes over "
                                      f"{_ref_span} ({_c['lo']:.2f}% and {_c['hi']:+.2f}%). Fired on "
@@ -1119,7 +1128,7 @@ if IS_BRENT and past_changes and chk1 is not None:
                             + (", ".join(_rl[:-1]) + " and " + _rl[-1] if len(_rl) > 1 else _rl[0])
                             + ". Part of each move is the gap between two contracts.")
 if past_changes:
-    anomalies.append({'level': 'ℹ️ NOTE', 'type': 'Large Changes Earlier, Not on the Latest Day',
+    anomalies.append({'level': 'ℹ️ NOTE', 'type': 'Large changes earlier, not on the latest day',
                       'detail': " ".join(past_changes), 'past': " ".join(past_changes)})
 change_roll_fact = (" ".join(roll_note.split()) if IS_BRENT else "")
 
@@ -1131,11 +1140,11 @@ check_tbl['Fires now'] = check_tbl['Fires now'].map(lambda v: 'n/a' if v is None
 
 
 def anomaly_box(a):
-    """One check's box: amber for a warning, blue for a watch, grey for a note."""
+    """One check's box: amber for a warning, blue for a caution, grey for a note."""
     level = a['level']
     if 'WARNING' in level:
         bg, border = '#fffbe6', '#ffaa00'
-    elif 'WATCH' in level:
+    elif 'CAUTION' in level:
         bg, border = '#f0f4ff', '#4488ff'
     else:
         bg, border = '#f4f4f4', '#999999'
@@ -1175,7 +1184,7 @@ with checks_summary_box:
                if _judged.get("Large 1-day change") or _judged.get("Large 5-day change") else [])
         _rest = (", ".join(_parts[:-1]) + " and " + _parts[-1]) if len(_parts) > 1 else "".join(_parts) or "the rest"
         _r = (_vs.get('ctx') or {}).get('prewar_ratio')
-        _mult = f" ({_r:.2f}x {_vs.get('level_name', 'the pre-war level')})" if _r is not None else ""
+        _mult = f" ({_r:.2f}x {_vs.get('level_name', common.Q4_LEVEL)})" if _r is not None else ""
         _vol_clause = (f" 30-day volatility, {_ann(latest_vol)} annualised{_mult}, is between its 5th and 95th percentiles "
                        f"({_ann(vol_lo)} and {_ann(vol_hi)}); {_rest} are inside their ranges too."
                        if latest_vol is not None else f" {_rest[0].upper()}{_rest[1:]} are inside their ranges.")
@@ -1189,7 +1198,7 @@ if _vs['ctx'] is None:
 elif _vs['ctx']['prewar_ratio'] is None:
     _vs_against = "; the volatility line above the table places it against the whole history instead"
 else:
-    _vs_against = (f"; the volatility line above the table places it against {_vs.get('level_name', 'the pre-war level')} "
+    _vs_against = (f"; the volatility line above the table places it against {_vs.get('level_name', common.Q4_LEVEL)} "
                    "and the whole history instead")
 _check_notes = (
     f"Thresholds and the counts of days fired come from the reference window and use no "
@@ -1213,7 +1222,7 @@ _kind = ("the last value is a live price, not a settlement" if "latest price" in
 _risk_rets = _header_core['returns_clean'] if EUR_CHECKS else returns_clean
 _risk_garch = (None if garch is None else common.fit_garch(returns_clean, avg_vol) if not EUR_CHECKS
                else common.fit_garch(_risk_rets, _header_core['avg_vol']))
-_risk_g = (f" The Risk page's day-10 GARCH forecast{' (USD line)' if EUR_CHECKS else ''} is "
+_risk_g = (f" The Risk page's GARCH day-10 forecast{' (USD line)' if EUR_CHECKS else ''} is "
            f"{common.fmt_vol(_risk_garch['forecast_10d'])}: it is fitted from {_risk_rets.index[0]:%d %b %Y}, this "
            f"check on the {ref3y_span} only." if _risk_garch is not None else "")
 with checks_detail:
@@ -1258,17 +1267,17 @@ def level_facts(vol_now, vol_spike, vol_calm, ref_mean, g_now, g_10d, garch_hi, 
     v = f"{common.fmt_vol(vol_now)}" if vol_now is not None else ""
     if vol_now is not None:
         add('vol', "Current 30-day volatility", vol_now, v, vol_spike,
-            f"the volatility-spike threshold {common.fmt_vol(vol_spike)} ({VOL_HI_PCT}th percentile of {ref_name})")
+            f"the Volatility spike check's threshold {common.fmt_vol(vol_spike)} ({VOL_HI_PCT}th percentile of {ref_name})")
         add('vol', "Current 30-day volatility", vol_now, v, vol_calm,
-            f"the unusual-calm threshold {common.fmt_vol(vol_calm)} ({VOL_LO_PCT}th percentile of {ref_name})")
+            f"the Unusual calm check's threshold {common.fmt_vol(vol_calm)} ({VOL_LO_PCT}th percentile of {ref_name})")
         add('vol', "Current 30-day volatility", vol_now, v, ref_mean,
             f"the {ref_short} average 30-day volatility {common.fmt_vol(ref_mean)}")
     if g_10d is not None:
         g = f"{common.fmt_vol(g_10d)}"
         add('garch', "GARCH day-10 forecast", g_10d, g, garch_hi * ref_mean,
-            f"the GARCH-high threshold {common.fmt_vol(garch_hi * ref_mean)} ({garch_hi:.1f}x the {ref_short} average)")
+            f"the GARCH forecast high check's threshold {common.fmt_vol(garch_hi * ref_mean)} ({garch_hi:.1f}x the {ref_short} average)")
         add('garch', "GARCH day-10 forecast", g_10d, g, garch_lo * ref_mean,
-            f"the GARCH-low threshold {common.fmt_vol(garch_lo * ref_mean)} ({garch_lo:.1f}x the {ref_short} average)")
+            f"the GARCH forecast low check's threshold {common.fmt_vol(garch_lo * ref_mean)} ({garch_lo:.1f}x the {ref_short} average)")
         add('garch', "GARCH day-10 forecast", g_10d, g, ref_mean,
             f"the {ref_short} average 30-day volatility {common.fmt_vol(ref_mean)}",
             f", by {abs(g_10d / ref_mean - 1) * 100:.0f}%")
@@ -1451,11 +1460,11 @@ class NarrativeError(RuntimeError):
     """No AI summary this time. Raised, not returned, so st.cache_data keeps no failure for 30 minutes."""
 
 
-@st.cache_data(ttl=1800, show_spinner="Generating AI risk interpretation...")
+@st.cache_data(ttl=1800, show_spinner="Generating the AI summary of the statistics...")
 def generate_risk_narrative(commodity_name, risk_level_str, latest_vol_v, avg_vol_v,
                             var_95_v, garch_now, garch_10d, garch_ref_v, garch_ref_label,
                             anomaly_types_str, date_str, levels_str, tail_fact_str,
-                            past_breaches_str="", garch_fit_str="", prewar_ref="the pre-war level (Oct to Dec 2025)",
+                            past_breaches_str="", garch_fit_str="", prewar_ref="the Q4 2025 level (Oct to Dec 2025, before the Iran war)",
                             check_window_str="the last 3 years", ref_short_str="3-year", last_value_str=""):
     """The prompt has no headlines: the page lists them unscored, and unverified text would only invite the model
     to present a headline as fact or read a direction into it. `prewar_ref` names the
@@ -1492,9 +1501,7 @@ def generate_risk_narrative(commodity_name, risk_level_str, latest_vol_v, avg_vo
         vol_refs = ("- There is no current 30-day volatility for this date; the volatility summary says why. Do not "
                     "describe or estimate the level of volatility, and do not mention a percentile or a multiple of it.")
     elif prewar_ref:
-        _rule = ("State the pre-war multiple whenever you describe the level of volatility."
-                 if prewar_ref.startswith("the pre-war level") else
-                 f"State the multiple of {prewar_ref} whenever you describe the level of volatility.")
+        _rule = f"State the multiple of {prewar_ref} whenever you describe the level of volatility."
         vol_refs = ("- The volatility summary places current 30-day volatility against two references that do not "
                     f"roll with the market: its multiple of {prewar_ref} and its percentile among every 30-day "
                     f"volatility since the start of the data (named in the summary). {_rule}")
@@ -1503,9 +1510,9 @@ def generate_risk_narrative(commodity_name, risk_level_str, latest_vol_v, avg_vo
                     "roll with the market: its percentile among every 30-day volatility since the start of the data "
                     "(named in the summary). There is no multiple of a fixed earlier level for this date: do not "
                     "mention one, and describe the level of volatility only by its percentile.")
-    vol_line = (f"{common.fmt_vol(latest_vol_v)} (average over the selected period {common.fmt_vol(avg_vol_v)})"
+    vol_line = (f"{common.fmt_vol(latest_vol_v)} (average 30-day volatility over the selected range {common.fmt_vol(avg_vol_v)})"
                 if latest_vol_v is not None else
-                f"not available on the data date (see the volatility summary); average over the selected period "
+                f"not available on the data date (see the volatility summary); average 30-day volatility over the selected range "
                 f"{common.fmt_vol(avg_vol_v)}")
     tail_line = tail_fact_str if tail_fact_str else "None"
     prompt = f"""You are a senior risk analyst on {'a commodity risk desk' if commodity_name in US_CONTRACT_NAMES else 'a European energy trading desk'}, writing the short risk comment on {commodity_name} for the date shown below.{US_CONTRACT_NAMES.get(commodity_name, '')}
@@ -1525,19 +1532,19 @@ Volatility summary
 - Write volatility as the inputs do: annualised first, the daily figure in brackets.
 
 VaR
-- VaR 95% is the 5th percentile of daily returns over the last 250 trading days: a loss threshold, given as a negative number.
+- VaR 95% is the 5th percentile of daily returns over the last 250 trading days: a 1-day loss exceeded on 1 day in 20, given as a positive number.
 
 Checks
-- The latest-day checks field lists only the NAMES of the statistical checks firing on the latest day (percentiles of {check_window_str}). The past-breaches field lists events that are over; mention one only with its date, as past. Their thresholds are in the LEVELS list; do not invent other numbers.
+- The latest-day checks field lists only the NAMES of the statistical checks firing on the latest day (percentiles of {check_window_str}). The past-firings field lists checks that fired earlier and are over; mention one only with its date, as past. Their thresholds are in the LEVELS list; do not invent other numbers.
 
 MARKET DATA AS OF {date_str}
 - Last value: {last_value_str or 'a close (settlement or exchange close).'}
 - Volatility summary: {risk_level_str}
 - 30-day rolling volatility: {vol_line}
-- VaR 95%, 1-day (historical, last 250 trading days): {var_95_v:.2f}%
+- VaR 95%, 1-day loss (historical, last 250 trading days): {abs(var_95_v):.2f}%
 - {garch_line}
 - Checks firing on the latest day: {anomaly_line}
-- Past breaches in the last 252 trading days up to the data date (with dates): {past_line}
+- Past firings in the last 252 trading days up to the data date (with dates): {past_line}
 - Change checks and contract rolls: {tail_line}
 
 LEVELS AND WHERE EACH CURRENT VALUE IS (already computed; do not recompute or contradict)
@@ -1955,10 +1962,11 @@ else:
 st.subheader("Export Data")
 
 export_df = df_analysis[['Price', 'Compare', 'Volatility', 'Rolling Correlation']].copy()
-export_df.columns = [check_name, compare_label, '30-day volatility of daily returns (daily, %)',
+# CSV headers write EUR for € (Lead decision 1: Excel garbles € in a file without a byte-order mark).
+export_df.columns = [check_name.replace('€', 'EUR'), compare_label.replace('€', 'EUR'), '30-day volatility of daily returns (daily, %)',
                      '30-day rolling correlation (returns)']
 export_df.insert(3, '30-day volatility, annualised (daily x sqrt(252), %)', df_analysis['Volatility'] * common.ANNUAL)
-export_df['Daily_Return_%'] = df_analysis['Returns'] * 100
+export_df['Daily return (%)'] = df_analysis['Returns'] * 100
 if IS_BRENT:
     export_df['Brent roll day (excluded from the daily-loss check)'] = export_df.index.isin(brent_rolls)
 st.download_button(
@@ -2058,7 +2066,7 @@ if news_rows:
     headlines_export_box.download_button(
         label="Download Recent Headlines (CSV)",
         data=pd.DataFrame([{'Headline': a['title'], 'Site': a['domain'], 'Source country (GDELT)': a['country'],
-                            'Seen by GDELT (UTC)': f"{a['seen']:%Y-%m-%d %H:%M}", 'Link': a['url']}
+                            'Seen by GDELT (Berlin time)': f"{_berlin(a['seen']):%Y-%m-%d %H:%M}", 'Link': a['url']}
                            for a in news_rows]).to_csv(index=False),
         file_name="recent_headlines.csv",
         mime="text/csv"

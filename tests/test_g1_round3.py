@@ -19,9 +19,9 @@ def test_kupiec_on_60_days_accepts_1_to_6():
 
 
 def test_top_box_does_not_say_the_var_holds():
-    assert "so the VaR holds at present" not in SRC and "not enough to reject the VaR (Kupiec accepts" in SRC
+    assert "so the VaR holds at present" not in SRC and "Kupiec does not reject (accepts" in SRC
     assert "against an average of" not in SRC          # the average since 2020 is lifted by 2020 and 2022
-    assert "was beaten" not in SRC and "breached" in SRC
+    assert "was beaten" not in SRC and "breached" not in SRC
 
 
 def test_scale_to_the_expected_count():
@@ -126,7 +126,7 @@ def test_stress_period_comes_before_its_first_use():
 
 
 def test_methodology_has_no_copper_and_no_pre_war():
-    meth = SRC[SRC.index('with st.sidebar.expander("Methodology: Risk page")'):SRC.index('st.title("Market Risk")')]
+    meth = SRC[SRC.index('with st.sidebar.expander("Methodology: Risk page")'):SRC.index('st.title("Risk: Prices, VaR and the Book")')]
     assert "copper" not in meth.lower() and "pre-war" not in meth
     assert "pre-war" not in SRC.replace("prewar", "")
 
@@ -181,4 +181,4 @@ def test_one_per_day_keeps_the_last_row_of_a_repeated_date():
 
 
 def test_correlation_help_says_roll_days_are_left_out():
-    assert "The contract roll days of either leg" in SRC and "common.corr_roll_days(commodity['ticker']" in SRC
+    assert "The contract roll days of either series" in SRC and "common.corr_roll_days(commodity['ticker']" in SRC

@@ -121,7 +121,7 @@ def _brent(vol_last):
 def test_brent_row_with_no_trade_yet_is_left_out(monkeypatch):
     for vol in (0.0, np.nan):
         metrics, caps, core = _run_header(monkeypatch, "BZ=F", _brent(vol))
-        assert metrics[0][0].endswith("(18 Dec)") and metrics[1][:2] == ("1-day change (from 17 Dec)", "+0.40%")
+        assert metrics[0][0].endswith("(18 Dec)") and metrics[1][:2] == ("1-day change to 18 Dec (from 17 Dec)", "+0.40%")
         assert "21 Dec row repeats 18 Dec with no volume, so it is left out: no trade yet" in caps
         assert core["header_moves"]["day"] == T("2026-12-18")
 
@@ -137,7 +137,7 @@ def test_carbon_header_help_says_the_change_spans_two_days(monkeypatch):
     b = pd.DataFrame({"CARB.MI": _CARB.values}, index=_DAYS)
     b.attrs["volume"] = _VOL
     metrics, _, core = _run_header(monkeypatch, "CARB.MI", b)
-    assert metrics[1] == ("1-day change (from 16 Dec)", "+5.02%",
+    assert metrics[1] == ("1-day change to 17 Dec (from 16 Dec)", "+5.02%",
                           "Yahoo Finance shows no trade on 16 Dec, so it covers 15 Dec to 17 Dec.")
     assert core["header_moves"]["span_1"] == (T("2026-12-15"), [T("2026-12-16")])
 

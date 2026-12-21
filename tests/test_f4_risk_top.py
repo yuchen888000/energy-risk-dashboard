@@ -40,7 +40,7 @@ def test_events_in_their_group_only(name, has, hasnt):
 
 def test_event_names_come_from_the_page_group():
     ns = _events("Diesel")
-    assert ns["_event_of"](pd.Timestamp("2026-07-08")) == ", Ceasefire over; Russia bans diesel exports"
+    assert ns["_event_of"](pd.Timestamp("2026-07-08")) == ", Trump: US-Iran ceasefire is over; Russia bans diesel exports"
     assert ns["_event_of"](pd.Timestamp("2026-03-10")).startswith(", Trump: Iran war")
     cu = _events("Copper")
     assert cu["_event_of"](pd.Timestamp("2026-07-08")) == ""    # a diesel event is not copper's
