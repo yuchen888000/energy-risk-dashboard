@@ -1133,11 +1133,16 @@ if has_corr_ref and not has_corr:
     n_corr = int(((corr_last > corr_hi) | (corr_last < corr_lo)).sum())
     checks.append((f"Correlation with {compare_name}", f"30-day correlation outside {corr_lo:.2f} to {corr_hi:.2f} "
                    f"({VOL_LO_PCT}th to {VOL_HI_PCT}th percentile)", "n/a", None, f"{n_corr} of {len(corr_last)}"))
+# The window of the latest correlation, named: the Risk page's book gives the same pair over the last 30 common days,
+# a different window, so each value carries its dates (2026-12 audit r6/08 B6).
+_cw = df_analysis.index[-common.VOL_DAYS:] if len(df_analysis) else None
+_corr_win = (f" ({common.VOL_DAYS} trading days {_cw[0]:%d %b} to {_cw[-1]:%d %b})" if _cw is not None and len(_cw) else "")
 if has_corr:
     corr_out = corr_now > corr_hi or corr_now < corr_lo
     n_corr = int(((corr_last > corr_hi) | (corr_last < corr_lo)).sum())
     checks.append((f"Correlation with {compare_name}", f"30-day correlation outside {corr_lo:.2f} to {corr_hi:.2f} "
-                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th percentile)", f"{corr_now:.2f}", corr_out, f"{n_corr} of {len(corr_last)}"))
+                   f"({VOL_LO_PCT}th to {VOL_HI_PCT}th percentile)", f"{corr_now:.2f}{_corr_win}", corr_out,
+                   f"{n_corr} of {len(corr_last)}"))
     if corr_out:
         anomalies.append({'level': '🔵 CAUTION', 'type': f'Correlation with {compare_name}',
                           'detail': (f'30-day correlation of daily returns with {compare_name} is {corr_now:.2f}, '
