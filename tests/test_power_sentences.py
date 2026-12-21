@@ -230,8 +230,8 @@ def test_below_cost_share_time_weighted():
 
 def test_quarter_sentence_and_gas_bill_compare():
     s = _ns["_quarter_sentence"](24.42e6, 57, 6.07e6, 12.39e6, 4.1, 3.6, 5.7)
-    assert "This quarter to date (57 delivery days) it would have made €24.4m, against €6.1m to €12.4m in the full " \
-           "quarters shown." in s
+    assert s.startswith("This quarter to date (57 delivery days) the flexible plant would have made at most €24.4m, "
+                        "against €6.1m to €12.4m in the full quarters shown.")
     assert "quarter to date" not in _ns["_quarter_sentence"](None, 63, 6e6, 12e6, 4.1, 3.6, 5.7)
     # The euros and the 2011 dollars are not compared without saying so (audit r5/11).
     assert "(NREL, 2011 dollars, not converted to euros)" in s
@@ -285,8 +285,8 @@ def test_hedge_sentence_power_sold_gas_leg_is_the_whole_exposure():
     assert s == ("A plant that has sold January power forward buys the gas on TTF Jan-27, the front month. What if it "
                  "waits 5 business days instead of buying on Mon 21 Dec? With its power sold, the gas leg below is its "
                  "whole exposure. Only if it also waits to sell the power do the legs partly offset: day-ahead peak "
-                 "power and TTF have a correlation of 0.41 (monthly changes, 36 months to Nov 2026). Forward power, "
-                 "which it would sell, is not measured here.")
+                 "power and TTF have a correlation of 0.41 (monthly changes, 36 months to Nov 2026). Forward power "
+                 "is not measured here.")
     assert "smaller" not in s
     s2 = _ns["_hedge_sentence"](T("2027-02-01"), T("2027-02-01"), False, 5, T("2026-12-24"), True, (None, 10))
     assert "TTF Feb-27. What if" in s2 and "(a US holiday on which NYMEX publishes no settlement)" in s2

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 import common  # noqa: E402
 import country_data  # noqa: E402
 
-_COMS = common.build_commodities({"name": "EU Carbon ETC (CARB.L, USD)", "ticker": "CARB.L", "unit": "", "label": ""})
+_COMS = common.build_commodities({"name": "EU Carbon ETC (CARB.MI, EUR)", "ticker": "CARB.L", "unit": "", "label": ""})
 
 
 # NYMEX rule 150102.F: the last NYMEX business day of the month before delivery. Expiry days reported at the time:
@@ -80,7 +80,7 @@ def test_country_mode():
     assert country_data.dependency_key("Copper (COMEX)") is None
     assert country_data.dependency_key("Brent Crude Oil") == "oil"
     assert country_data.dependency_key("TTF Natural Gas") == "gas"
-    assert country_data.dependency_key("EU Carbon ETC (CARB.L, USD)") == "carbon"
+    assert country_data.dependency_key("EU Carbon ETC (CARB.MI, EUR)") == "carbon"
 
 
 def test_copper_shows_settlements_only(monkeypatch):

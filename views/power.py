@@ -118,15 +118,18 @@ def _year_txt(d, today):
     return f"{d:%a %d %b}" if d.year == pd.Timestamp(today).year else f"{d:%a %d %b %Y}"
 
 
-def _stale_sentence(day, expected, today):
+def _stale_sentence(day, expected, today, pending=()):
     """'' unless the latest delivery day is more than 2 business days before `expected`, the last weekday up to the
     end date: then how old the page's data are (audit r5/33 #1: with 2026 power missing, the answer was about
-    31 Dec 2025 and did not say so)."""
+    31 Dec 2025 and did not say so). `pending`: power_data.load_eua_auctions' (year, first auction) of a year whose
+    EEX file is not online yet; when that auction is on or before `expected`, it is named as the reason."""
     n = int(np.busday_count(pd.Timestamp(day).date(), pd.Timestamp(expected).date()))
     if n <= 2:
         return ""
-    return (f" The page's data end here, {n} business days before {_day_txt(expected, today)}: later days lack a "
-            "power, gas or carbon price.")
+    why = next((f"EEX's {y} EUA auction file is not online yet (first auction {_day_txt(f, today)}), so later days "
+                "have no EUA auction price" for y, f in pending if pd.Timestamp(f) <= pd.Timestamp(expected)),
+               "later days lack a power, gas or carbon price")
+    return f" The page's data end here, {n} business days before {_day_txt(expected, today)}: {why}."
 
 
 def _where_sentence(x, others, prev30, period_label, fmt=lambda d: f"{d:%a %d %b}"):
@@ -359,9 +362,9 @@ def _quarter_sentence(qtd, qtd_days, full_lo, full_hi, starts_day, start_lo, sta
     """What the flexible plant's quarterly bars say (audit r/14 #4): the quarter to date against the full quarters
     shown, and NREL's start-cost range (2011 dollars) for that many starts. `qtd` is None when the last quarter shown
     is complete."""
-    out = ("The flexible plant runs only in periods priced above its cost, so its margin is an upper bound. ")
+    out = ""
     if qtd is not None:
-        out += f"This quarter to date ({qtd_days} delivery days) it would have made €{qtd / 1e6:.1f}m"
+        out += f"This quarter to date ({qtd_days} delivery days) the flexible plant would have made at most €{qtd / 1e6:.1f}m"
         out += (f", against €{full_lo / 1e6:.1f}m to €{full_hi / 1e6:.1f}m in the full quarters shown. "
                 if pd.notna(full_lo) else ". ")
     return out + (f"Starting {starts_day:.1f} times a day would cost ${start_lo:.1f}m to ${start_hi:.1f}m a quarter "
@@ -407,7 +410,7 @@ def _hedge_sentence(month, contract_month, front, wait_days, decide, holiday, co
                 f"{corr[1]} month-on-month changes of complete months, fewer than the 24 needed to show a correlation.")
     return (out + " Only if it also waits to sell the power do the legs partly offset: day-ahead peak power and TTF "
             f"have a correlation of {corr[0]:.2f} (monthly changes, {corr[1]} months to {corr[2]:%b %Y}). Forward "
-            "power, which it would sell, is not measured here." + corr[3])
+            "power is not measured here." + corr[3])
 
 
 def _gas_peak_help(vs_peak):
@@ -583,7 +586,7 @@ _where = _where_sentence(latest["CSS peak"], last_year["CSS peak"].iloc[:-1],
                          lambda d: _year_txt(d, _today))
 # The last delivery day the data should reach: the last weekday up to the end date (tomorrow's prices are not required).
 _expected = pd.Timestamp(np.busday_offset(min(end_date, _today), 0, roll="backward"))
-_stale = _stale_sentence(day, _expected, _today)
+_stale = _stale_sentence(day, _expected, _today, eua_auctions.attrs.get("pending", ()))
 st.subheader(f"Clean Spark Spread for Delivery on {day:%a %d %b %Y}")
 h1, h2, h3 = st.columns(3)
 h1.metric(f"Peak block ({power_data.PEAK_START:02d}:00 to {power_data.PEAK_END:02d}:00), 50% efficiency (HHV)",
@@ -937,8 +940,8 @@ _folded("How the margin is built", "The plant runs in exactly the periods whose 
 
 # ─── 5. How much it can move ───
 st.subheader("How Much It Can Move")
-common.fold_caption("Day-to-day moves in the margin, not a loss on a position: a day's margin is fixed when its auction "
-                    "clears, and output or fuel traded forward is not exposed.", fold=False)
+common.fold_caption("Day-to-day moves in the margin, not a loss on a position: output or fuel traded forward is not "
+                    "exposed.", fold=False)
 recent = df["dCSS"].dropna().tail(_LOOKBACK)
 css_vol_now = df["dCSS vol"].dropna().iloc[-1]
 css_fall95 = -np.percentile(recent, 5)          # 1-in-20 day-on-day fall, €/MWh (positive number)
@@ -1013,21 +1016,21 @@ if sp_css is not None:
               help=f"The {common.STRESS_WINDOW} consecutive day-on-day changes (about 12 months) since "
                    f"{_full.index[0]:%b %Y} with the largest 1-in-20 fall; same measure as above. In €/MWh, not "
                    "divided by the price level.")
-    s1.caption(f"{sp_css['fall'] / css_fall95:.2f}x the last {len(recent)} changes ({css_fall95:.2f} €/MWh)"
+    s1.caption(f"{sp_css['fall'] / css_fall95:.2f}x the last {len(recent)} changes"
                if css_fall95 > 0 else "")
     if sp_flex is not None and not _flex_now:
         s2.metric(f"Stress period: 1-in-20 fall in the flexible plant's margin, {sp_flex['start']:%d %b %Y} to "
                   f"{sp_flex['end']:%d %b %Y}", f"€{_sp_flex_fall / 1e6:.2f}m",
                   help="Same measure as above, on the stress period's changes instead of the last "
                        f"{len(flex_recent)}. The two stress periods are searched separately, so their dates can differ.")
-        s2.caption(f"{_sp_flex_fall / flex_fall95:.2f}x the last {len(flex_recent)} changes (€{flex_fall95 / 1e6:.2f}m)"
+        s2.caption(f"{_sp_flex_fall / flex_fall95:.2f}x the last {len(flex_recent)} changes"
                    if flex_fall95 > 0 else "")
     elif _flex_now:
         s2.markdown(f"For the flexible plant the stress period is the last {common.STRESS_WINDOW} changes themselves "
                     f"(€{_sp_flex_fall / 1e6:.2f}m): no earlier 12 months since {_full.index[0]:%Y} had a larger "
                     "1-in-20 fall.")
 
-    def _stress_text(sp, name, fmt):
+    def _stress_text(sp, name, fmt, why=True):
         _w = _full["dCSS" if name == "peak spread" else "dFlex"].dropna()
         _w = _w[(_w.index >= sp["start"]) & (_w.index <= sp["end"])]
         out = (f"Peak spread: {sp['start']:%d %b %Y} to {sp['end']:%d %b %Y}" if name == "peak spread" else
@@ -1035,8 +1038,9 @@ if sp_css is not None:
         out += f", 1-in-20 fall {fmt(sp['fall'])}"
         if sp["ties"] > 1:
             out += (f"; {sp['ties']} windows ending {sp['first_tie_end']:%d %b %Y} to {sp['end']:%d %b %Y} have "
-                    "exactly this value, because the 5th percentile of 250 changes depends only on the 13th and "
-                    "14th largest falls and these windows all contain them; the latest is shown")
+                    "exactly this value" + (", because the 5th percentile of 250 changes depends only on the 13th "
+                    "and 14th largest falls and these windows all contain them; the latest is shown" if why else
+                    ", for the same reason"))
         ru = sp["runner_up"]
         # Name the next-highest window only when it comes within 1%: then the stress period's dates can jump.
         if ru is not None and sp["fall"] - ru["fall"] < 0.01 * abs(sp["fall"]):
@@ -1047,8 +1051,10 @@ if sp_css is not None:
                     + (f"between {ru['first_end']:%d %b %Y} and {ru['last_end']:%d %b %Y}" if ru['n'] > 1
                        else f"{ru['first_end']:%d %b %Y}")
                     + ", so a small change in the data could move the stress period to those dates")
-        out += (f". Average peak power price on the window's delivery days: {_peak_mean(_w.index):.2f} €/MWh "
-                f"(last {len(recent)} changes: {_peak_mean(recent.index):.2f} €/MWh)")
+        _now_mean = _peak_mean(recent.index)
+        out += (f". Average peak power price on the window's delivery days: {_peak_mean(_w.index):.2f} €/MWh"
+                + (f" (last {len(recent)} changes: {_now_mean:.2f} €/MWh)"
+                   if f"{_now_mean:.2f}" != f"{_peak_mean(_w.index):.2f}" else ""))
         return out + "."
 
     _folded("How the stress period is chosen",
@@ -1061,7 +1067,8 @@ if sp_css is not None:
         "back to 2007, with a 10-day horizon and liquidity scaling (BCBS MAR33.4, MAR33.7); here the measure is the 1-day "
         "1-in-20 fall, the search starts with the power data in 2020, and the window rule is the Risk page's. "
         + _stress_text(sp_css, "peak spread", lambda x: f"{x:.2f} €/MWh") + " "
-        + (_stress_text(sp_flex, "flexible plant", lambda x: f"€{max(0.0, x) / 1e6:.2f}m") if sp_flex else "")
+        + (_stress_text(sp_flex, "flexible plant", lambda x: f"€{max(0.0, x) / 1e6:.2f}m", why=sp_css["ties"] <= 1)
+           if sp_flex else "")
     )
 else:
     common.fold_caption(f"No stress period: the power data since {_stress_from:%b %Y} has no run of "
@@ -1130,7 +1137,6 @@ else:
     delivery_month = _front["delivery"]
     contract = _front["symbol"]
     _mode = "front"
-month_label = f"{delivery_month:%b %Y} delivery"
 run_h = last_year["Run hours"].tail(30).mean()
 _, n_days = calendar.monthrange(delivery_month.year, delivery_month.month)
 n_bdays = int(np.is_busday(np.arange(np.datetime64(delivery_month),
@@ -1213,7 +1219,7 @@ if wait is not None:
                 "unsettled": f"price of {price_date:%d %b %Y} (may not yet be the settlement)",
                 "close": f"close {price_date:%d %b %Y}",
                 "holiday": f"price of {price_date:%d %b %Y} (US holiday, no NYMEX settlement)"}[_w_state]
-    w1.metric(f"TTF {delivery_month:%b-%y} ({month_label}), {_w_label}", f"{price_now:.2f} €/MWh",
+    w1.metric(f"TTF {delivery_month:%b-%y}, {_w_label}", f"{price_now:.2f} €/MWh",
               help=_price_help + {"live": " This is the latest price, not the settlement.",
                                   "unsettled": f" It may not yet be the settlement: {common._UNSETTLED_WHY}.",
                                   "close": "",
@@ -1269,8 +1275,7 @@ if wait is not None:
     # not a rule): log returns on the days on which both have a price.
     _both = (np.log(pd.DataFrame({"TTF=F": _ttf_fit, contract: _c}).dropna()).diff().dropna()
              if (_switch or _off) and len(_c) else pd.DataFrame())
-    _fit_note = (" The fit window does not shrink with a later start date: it starts 10 days before 1 Jan 2020, or "
-                 "before the start date if that is earlier (as the page's TTF data does), and ends at the end date.")
+    _fit_note = " The fit window does not shrink with a later start date."
     if _mode == "own":
         _recent = _both.tail(_LOOKBACK)
         _cmp = (f" Over the last {len(_recent)} trading days on which both have a price, `TTF=F` moved "
@@ -1416,8 +1421,8 @@ _folded("Caveats",
     "don't match. S&P Global Platts calculates its German spark spreads using its own TTF assessments, which are "
     "not freely available. Platts prices "
     "carbon with its EUA assessment of the nearest December contract; this page uses the EEX primary "
-    "auction (spot) instead. Efficiencies are on a higher heating value basis "
-    "(50% HHV is roughly 55% on a lower heating value basis). German plants buy gas at the THE hub, "
+    "auction (spot) instead. Efficiencies are on a higher heating value basis. "
+    "German plants buy gas at the THE hub, "
     "which trades at a spread to TTF; like Platts, the page uses TTF. Fuel cost excludes gas transport and other "
     "variable costs, as in the Platts spreads. The peak block includes public holidays, as exchange peak "
     "products do. `TTF=F` is a continuous front-month series from Yahoo Finance that jumps when the "

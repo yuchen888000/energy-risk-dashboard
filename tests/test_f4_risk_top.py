@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import common  # noqa: E402
 
-_COMS = common.build_commodities({"name": "EU Carbon ETC (CARB.L, USD)", "ticker": "CARB.L", "unit": "", "label": ""})
+_COMS = common.build_commodities({"name": "EU Carbon ETC (CARB.MI, EUR)", "ticker": "CARB.L", "unit": "", "label": ""})
 _SRC = (ROOT / "views" / "risk.py").read_text(encoding="utf-8")
 
 

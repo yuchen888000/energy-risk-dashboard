@@ -29,10 +29,10 @@ CARBON_TICKER = ctx.carbon["ticker"]
 # price. The USD line (CARB.L) mixes EUR/USD into each move and often has no trade (audit r5/05, r5/06 #4).
 if ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']:
     commodity = dict(commodity, ticker=common.eur_line(commodity['ticker']), unit="EUR")
-    selected_commodity = f"{ctx.carbon['short']} ({commodity['ticker']}, EUR)"
+    selected_commodity = ctx.carbon['label']
 COMPARE_TICKER = common.eur_line(ctx.compare_ticker) if ctx.compare_ticker == CARBON_TICKER else ctx.compare_ticker
 if COMPARE_TICKER != ctx.compare_ticker:
-    compare_label = f"{ctx.carbon['short']} ({COMPARE_TICKER}, EUR)"
+    compare_label = ctx.carbon['label']
 
 NEWS_DAYS = 7          # headlines older than this are not "current"
 PER_SITE_CAP = 3       # at most this many headlines from one site, so no single publisher dominates
@@ -44,7 +44,7 @@ GARCH_HI, GARCH_LO = 1.30, 0.70      # GARCH forecast vs the 3-year average 30-d
 MOVE_LO_PCT, MOVE_HI_PCT = 1, 99     # 1-day and 5-day change checks: the outer 1% on each side of 3 years
 NEAR_SHARE = 0.10                    # a change within 10% of its threshold is "close to the line" (audit r/13)
 BASE_MOVE = 3.0                      # base day of the 5-day change moved more than this (%): say so (audit r/16)
-GARCH_MIN_ALPHA = 0.01               # below this the fitted GARCH barely reacts to new returns: its checks are n/a
+GARCH_MIN_ALPHA = common.GARCH_MIN_ALPHA   # below this the fitted GARCH barely reacts to new returns: checks n/a
 ROLLING_FUTURES = ('TTF=F', 'CL=F', 'BZ=F', 'HO=F')
 # The AI comment on the two US contracts added on 16 Dec 2026 must not call them the European benchmarks.
 US_CONTRACT_NAMES = {
@@ -57,8 +57,7 @@ AI_MAX_TOKENS = 600                  # the summary is under 100 words
 with st.sidebar.expander("Methodology: Market page"):
     st.markdown("""
     - **Answer at the top**: the price and the 1-day and 5-day changes of the price block, judged by the change
-      checks below. For EU Carbon ETC the answer and all checks use its euro line (CARB.MI, the same ETC), which
-      trades on more days than the USD line, once it has 250 returns in the check window. "Close to the line" means within 10% of a threshold; the answer
+      checks below. EU Carbon ETC is read on its euro line (CARB.MI). "Close to the line" means within 10% of a threshold; the answer
       writes out the band of a change that fires or is close to it, and the table gives every band. When the day
       before the 5-day window moved more than 3%, one sentence gives the change from the day before it. For the
       latest data, one sentence shows what moved over the same 5 days: Brent and carbon for TTF, Brent and the crack spread for
@@ -130,7 +129,7 @@ if "TTF=F" in (commodity['ticker'], COMPARE_TICKER):
     common.show_saved_copy_note(start_date)
 core = common.compute_core(commodity['ticker'], COMPARE_TICKER, start_date, end_date)
 if core is None:
-    st.warning("Please select a longer time range (at least 30 days of data required).")
+    st.warning(common.range_message(commodity['ticker'], selected_commodity, start_date, end_date))
     st.stop()
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 # The page's answer comes first: the price, whether this week's move is unusual, a dated event when there is one,
@@ -141,7 +140,6 @@ _header = common.show_price_header(core, commodity['ticker'], selected_commodity
 # Carbon: the answer and every check use the ETC's euro line (common.eur_line: CARB.MI, the same ETC on Borsa Italiana),
 # as the Risk page's book does. On 17 Dec 2026 the USD line (CARB.L) had no trade and read +4.68%, the 98th percentile
 # ("No"), while the traded euro line rose 5.02%, beyond its 99th percentile (+4.74%) (audits r/10, r/13, r/16, r/17).
-# The price block above stays the USD line the sidebar names.
 CHECK_TICKER = commodity['ticker']
 check_name = selected_commodity
 _header_core = core
@@ -155,8 +153,8 @@ if ctx.is_carbon:
     _cn = f"Carbon benchmark: **{ctx.carbon['name']}**. {ctx.carbon['note']}"
     if ctx.carbon['ticker'] == "CARB.L":
         # The point a reader needs in view; the full note (ETC share price, roll yield, fees, inception) is the tooltip.
-        st.caption(f"Carbon benchmark: **{selected_commodity}**, an ETC share price on its euro line that tracks ICE "
-                   "EUA futures.", help=_cn + f" This page uses the same ETC's euro line, {commodity['ticker']}.")
+        st.caption(f"Carbon benchmark: **{selected_commodity}**, an ETC share price in euros that tracks ICE EUA "
+                   "futures.", help=_cn)
     else:
         common.fold_caption(_cn, fold=False)
 
@@ -249,10 +247,11 @@ def near_line(c, share=NEAR_SHARE):
     return thr != 0 and abs(c['latest'] - thr) <= share * abs(thr)
 
 
-def unusual_sentence(c1, c5, span, subject=""):
+def unusual_sentence(c1, c5, span, subject="", span1=""):
     """The one-line answer under the price: is the latest 1-day or 5-day change unusual for the window `span`. A
     change within NEAR_SHARE of its threshold gets "Close to the line" instead of a flat No or Yes. `subject` opens
-    the body ("On the euro line (CARB.MI, 26.89 EUR), ")."""
+    the body ("On the euro line (CARB.MI, 26.89 EUR), "); `span1` follows the 1-day change when it covers more than one
+    day (common.untraded_words)."""
     named = [(lbl, c) for lbl, c in (("1-day", c1), ("5-day", c5)) if c is not None and c['latest'] is not None]
     if not named:
         return ""
@@ -267,7 +266,8 @@ def unusual_sentence(c1, c5, span, subject=""):
     def _at(c):
         w = rank_words(c)
         return f"is {w}" if w.startswith(("below", "above")) else f"is at {w}"
-    body = subject + ", ".join(f"the {lbl} change ({c['latest']:+.2f}%) {_at(c)} of {lbl} changes"
+    body = subject + ", ".join(f"the {lbl} change ({c['latest']:+.2f}%"
+                               + (f", {span1}" if lbl == "1-day" and span1 else "") + f") {_at(c)} of {lbl} changes"
                                for lbl, c in named) + f" over {span}."
     # The bands only for a change that fires or is close to the line: the table below gives every band, and a flat
     # "No" does not need them (keeps the lead as short as before the sentences added on 21 Dec 2026).
@@ -332,7 +332,9 @@ if EUR_CHECKS:
     _eur_no_trade = _vol_on(CHECK_TICKER, _eur_px.index[-1]) == 0
     _subject = (f"On the euro line ({CHECK_TICKER}, {float(_eur_px.iloc[-1]):.2f} EUR"
                 + (", no trade that day either" if _eur_no_trade else "") + "), ")
-_unusual = unusual_sentence(chk1, chk5, _ref_span, _subject)
+_span1 = (common.untraded_words(_hm['span_1'], _hm['day'])
+          if _same_day and _hm.get('span_1') and not _hm.get('roll_1') else "")
+_unusual = unusual_sentence(chk1, chk5, _ref_span, _subject, _span1)
 # A dated event of the Risk page's list in the 5 days judged: the only "why" the page states as fact.
 _ev5 = [(d, EVENTS[d]) for d in ref3y['rets'].index[-5:].normalize() if d in EVENTS]
 _why = f" Dated event in these 5 days, {_ev5[-1][0]:%d %b}: {_ev5[-1][1]}." if _ev5 else ""

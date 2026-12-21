@@ -196,7 +196,7 @@ def _fetch_power_year(year, bzn):
         except Exception as e:
             note = f"ENTSO-E unavailable ({plain_error(e, token)}); Energy-Charts used instead"
     else:
-        note = "ENTSO-E not used in this deployment; Energy-Charts carries the same day-ahead prices"
+        note = "ENTSO-E not used in this deployment"
     s, source = _fetch_energy_charts_year(year, bzn)
     return s, source, note
 
@@ -385,9 +385,10 @@ def load_eua_auctions(start, end, today=None):
     EEX publishes a year's report only once that year's auctions have started, so from 1 Jan to its first auction
     the current year's file is missing (HTTP 404, 20 Dec 2026 for 2027). That is not reported as an error, nor is
     a year after today's (audit r2/41 #2, r2/46). A 404 a week after the first auction is reported, in plain words.
+    The current year's missing file is listed as (year, first auction) in the result's attrs["pending"].
     """
     today = today or _berlin_today()
-    parts, errors = [], []
+    parts, errors, pending = [], [], []
     for year in range(max(start.year, FIRST_YEAR), end.year + 1):
         try:
             parts.append(fetch_eex_year(year))
@@ -396,6 +397,8 @@ def load_eua_auctions(start, end, today=None):
             not_yet = (year > today.year or
                        (year == today.year and isinstance(e, requests.HTTPError) and e.response is not None
                         and e.response.status_code == 404 and today < first + dt.timedelta(days=7)))
+            if not_yet and year == today.year:
+                pending.append((year, first))   # the page says why its data stop (attrs["pending"])
             if not not_yet:
                 is_404 = isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 404
                 # Two months after the year's first auction a 404 means the report file could not be found, not that
@@ -407,7 +410,9 @@ def load_eua_auctions(start, end, today=None):
         return pd.Series(dtype=float), errors
     s = pd.concat(parts).sort_index()
     s = s[~s.index.duplicated()]
-    return s[(s.index >= pd.Timestamp(start)) & (s.index <= pd.Timestamp(end))], errors
+    out = s[(s.index >= pd.Timestamp(start)) & (s.index <= pd.Timestamp(end))].copy()
+    out.attrs["pending"] = pending
+    return out, errors
 
 
 def year_end_pause(auctions, last):

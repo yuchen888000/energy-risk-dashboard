@@ -56,11 +56,11 @@ CARBON_NOTE = ctx.carbon["note"]
 _EUR_LINE = ctx.is_carbon and common.eur_line(commodity['ticker']) != commodity['ticker']
 if _EUR_LINE:
     commodity = dict(commodity, ticker=common.eur_line(commodity['ticker']), unit="EUR")
-    selected_commodity = f"{CARBON_SHORT} ({commodity['ticker']}, EUR)"
+    selected_commodity = CARBON_LABEL
 # The same euro line when carbon is the comparison series (the TTF page): one carbon price on the whole page.
 compare_ticker = common.eur_line(ctx.compare_ticker) if ctx.compare_ticker == CARBON_TICKER else ctx.compare_ticker
 if compare_ticker != ctx.compare_ticker:
-    compare_label = f"{CARBON_SHORT} ({compare_ticker}, EUR)"
+    compare_label = CARBON_LABEL
 ANNUAL = common.ANNUAL
 _PLANT_EFF = 0.50   # the Power page's central gas plant efficiency, HHV (views/power.py EFFICIENCY)
 with st.sidebar.expander("Methodology: Risk page"):
@@ -110,29 +110,22 @@ st.title("Market Risk")
 st.markdown(f"Analysing **{selected_commodity}** vs {compare_label}")
 # What the carbon series is, in one line; the full note is in the tooltip.
 if _EUR_LINE:
-    st.caption(f"An ETC share price in euros ({commodity['ticker']}, Borsa Italiana), not EUA futures in €/tCO2. The "
-               f"USD line ({CARBON_TICKER}) appears only where the book's VaR is given before conversion.",
-               help=f"**{CARBON_LABEL}**: {CARBON_NOTE} This page uses the same ETC's euro line, "
-                    f"{commodity['ticker']}, so its moves carry no EUR/USD.")
+    st.caption(f"An ETC share price in euros ({commodity['ticker']}, Borsa Italiana), not EUA futures in €/tCO2.",
+               help=f"**{CARBON_LABEL}**: {CARBON_NOTE} On this page the USD line appears only in the book's VaR "
+                    "before conversion.")
 elif ctx.is_carbon or compare_ticker == CARBON_TICKER:
     # A fallback benchmark (KRBN, ICLN): its own note, which says what it is (2026-12 audit r/33).
     common.fold_caption(f"Carbon benchmark: **{CARBON_LABEL}**. {CARBON_NOTE}", fold=False)
 elif ctx.compare_ticker == CARBON_TICKER:
-    st.caption(f"Carbon benchmark: **{compare_label}**, an ETC share price on its euro line that tracks ICE EUA "
-               "futures.", help=CARBON_NOTE + f" This page uses the same ETC's euro line, {compare_ticker}.")
+    st.caption(f"Carbon benchmark: **{compare_label}**, an ETC share price in euros that tracks ICE EUA futures.",
+               help=CARBON_NOTE)
 
 if "TTF=F" in (commodity['ticker'], compare_ticker):
     common.show_saved_copy_note(start_date)
 core = common.compute_core(commodity['ticker'], compare_ticker, start_date, end_date)
 if core is None:
-    # The real reason (common.series_status): a failed download is not a range that is too short (r/33).
-    _cst = common.series_status(commodity['ticker'], start_date, end_date)
-    st.warning(f"No figures for {selected_commodity}: {common.status_reason(_cst)}."
-               if _cst['state'] in ('failed', 'after', 'before') else
-               f"No figures for {selected_commodity}: only {_cst['rows']} prices from {start_date:%d %b %Y} to "
-               f"{end_date:%d %b %Y}, and at least 30 days are needed."
-               + (" The range is longer, so the download came back short: try again later."
-                  if (pd.Timestamp(end_date) - pd.Timestamp(start_date)).days > 60 else " Choose a longer range."))
+    # The real reason (common.range_message): a reversed or future range, no prices yet, or too few (r/33, r/34 #4).
+    st.warning(common.range_message(commodity['ticker'], selected_commodity, start_date, end_date))
     st.stop()
 common.show_skipped_days_note(commodity['ticker'], start_date, end_date)
 # The page's answer, written at the top from the figures computed below (VaR, backtest, GARCH): filled after the
@@ -927,6 +920,12 @@ if garch is not None:
                    f"which is {'above' if _up else 'below'} today's and set by the whole fit period "
                    f"({_fit_from:%b %Y} to {_fit_to:%b %Y}{_crisis}).")
 
+    # alpha near 0 (short ranges, audit r/34 #5): the model ignores new returns, so the path is a flat line.
+    if params['alpha[1]'] < common.GARCH_MIN_ALPHA and abs(_d10 / current_cond_vol - 1) < 0.01:
+        common.fold_caption(f"The fit found no volatility clustering in this range (α = {params['alpha[1]']:.4f}), so "
+                            f"the forecast is flat at {'the long-run level, ' if garch.get('garch_long_run_ok') else ''}"
+                            f"{common.fmt_vol(_d10)}.", fold=False)
+
     fig_garch, (ax_cv, ax_fc) = plt.subplots(1, 2, figsize=(14, 4))
 
     cond_vol = common.break_gaps(garch['conditional_volatility'])
@@ -1229,7 +1228,8 @@ def _brief():
         _hm = core.get('header_moves') or {}
         _bits = []
         if _hm.get('ret_1') is not None and not _hm.get('roll_1'):
-            _bits.append(f"{_hm['ret_1']:+.2f}% on the day")
+            _bits.append(f"{_hm['ret_1']:+.2f}% on the day" if not _hm.get('span_1') else
+                         f"{_hm['ret_1']:+.2f}% since {_hm['span_1'][0]:%d %b}")
         if _hm.get('ret_5') is not None and not _hm.get('roll_5'):
             _bits.append(f"{_hm['ret_5']:+.2f}% over 5 days")
         if _pos is not None:
@@ -1335,8 +1335,7 @@ _VAR_LIMIT_DEFAULT = 1.5    # €m, an example value (spec 5.4)
 _LOSS_LIMIT_DEFAULT = 7.5   # €m, an example value (spec 5.4): five times the default VaR 95% limit
 _SHORT_HISTORY = ("TTF Natural Gas", CARBON_SHORT)   # no data for 2008 (TTF) or for 2008 and 2020 (carbon)
 CARBON_OK = CARBON_TICKER == "CARB.L"   # a proxy fund (KRBN, ICLN) is left out of the 10-day stress tests
-_CARBON_EUR_TXT = ("EU Carbon ETC is taken from its euro line on Borsa Italiana (CARB.MI, the same ETC as CARB.L, ISIN "
-                   "JE00BP2PWW32), so its returns need no conversion" if CARBON_OK else
+_CARBON_EUR_TXT = (f"{CARBON_LABEL} is quoted in euros on Borsa Italiana, so its returns need no conversion" if CARBON_OK else
                    f"{CARBON_SHORT} ({CARBON_TICKER}) is a USD fund, converted in full: (1 + r_USD) x X(t-1) / X(t) - 1")
 _CARBON_PROXY_TXT = (f"{CARBON_SHORT} ({CARBON_TICKER}) is a proxy fund, not EU Carbon ETC, so it is left out of "
                      "the 10-day stress tests and of the estimates for missing positions.")
@@ -1783,7 +1782,8 @@ else:
         # last 30 trading days of the panel, given only when at least 20 of them have a return in all four series.
         # The window ends on the last day all four have a return: a later row holds only the oil futures' live
         # prices (17 Dec 2026), so it would shorten the window and date it a day the matrix does not cover.
-        _panel = common.returns_panel(start_date, end_date, CARBON_SHORT, CARBON_TICKER)
+        # Carbon on its euro line (CARB.MI), as everywhere else on the page.
+        _panel = common.returns_panel(start_date, end_date, CARBON_SHORT, common.eur_line(CARBON_TICKER))
         if _panel is not None and _panel.dropna().shape[0] > 30:
             _returns_df = _panel.dropna()
             corr_full = _returns_df.corr().round(3)
@@ -2224,7 +2224,7 @@ else:
         "The 2008 and 2020 windows follow one rule: the first day is the first trading day of the event, and the "
         "window ends at Brent's lowest close within its first 30 trading days, the ceasefire window at TTF's. Prices: Yahoo Finance continuous "
         "front-month futures for TTF (NYMEX), Brent and WTI (Brent and WTI from Jul 2007 for these windows), and "
-        f"{'EU Carbon ETC on its euro line (CARB.MI)' if CARBON_OK else CARBON_LABEL}. TTF has no data before 23 "
+        f"{CARBON_LABEL}. TTF has no data before 23 "
         f"Oct 2017 and {_CARBON_START_TXT}, so the 2008 window has neither and the 2020 window has no "
         f"{CARBON_SHORT}. Windows are fixed dates: the start date does not change them, and a window that "
         "ends after the end date is not replayed."

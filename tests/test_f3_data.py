@@ -174,10 +174,10 @@ def test_empty_yahoo_answer_falls_back_on_the_saved_copy(monkeypatch):
 # ─── 5. Carbon fallback ───
 
 def test_carbon_fallback_is_named_and_not_kept_for_an_hour(monkeypatch):
-    ok = {"CARB.L": False}
+    ok = {"CARB.MI": False}   # the probe asks for the line the pages read
 
     def dl(ticker, **k):
-        if ticker == "CARB.L" and not ok["CARB.L"]:
+        if ticker == "CARB.MI" and not ok["CARB.MI"]:
             return pd.DataFrame()
         idx = pd.bdate_range("2025-01-01", periods=60)
         return pd.DataFrame({"Close": np.linspace(1, 2, 60)}, index=idx)
@@ -188,15 +188,24 @@ def test_carbon_fallback_is_named_and_not_kept_for_an_hour(monkeypatch):
     c = common.resolve_carbon_benchmark()
     assert c["ticker"] == "KRBN"
     line = common.carbon_fallback_line(c)
-    assert "CARB.L" in line and "KRBN" in line and "5 minutes" in line
+    assert "CARB.MI" in line and "CARB.L" not in line and "KRBN" in line and "5 minutes" in line
     assert common.CARBON_RECHECK_SECONDS <= 300
-    # Yahoo serves CARB.L again: once the short cache has expired, CARB.L is used and kept.
-    ok["CARB.L"] = True
+    # Yahoo serves CARB.MI again: once the short cache has expired, the ETC is used and kept.
+    ok["CARB.MI"] = True
     common._probe_carbon.clear()
     c = common.resolve_carbon_benchmark()
     assert c["ticker"] == "CARB.L" and common.carbon_fallback_line(c) == ""
     common._probe_carbon.clear()
     common._carbon_primary.clear()
+
+
+def test_carbon_has_one_name_its_euro_line():
+    etc = common.CARBON_CANDIDATES[0]
+    assert etc["label"] == etc["name"] == "EU Carbon ETC (CARB.MI, EUR)"
+    assert common.eur_line(etc["ticker"]) == "CARB.MI" and "EUR" in etc["unit"]
+    # The USD line is named only in the note that explains the ETC.
+    assert "CARB.L" in etc["note"] and "CARB.L" not in etc["label"]
+    assert "EU Carbon ETC (CARB.L, USD)" in common.OLD_CARBON_NAMES
 
 
 def test_icln_fallback_says_it_is_not_a_carbon_price():

@@ -30,16 +30,17 @@ from scipy.stats import chi2, norm
 # stated benchmark can never drift from the series being plotted.
 CARBON_CANDIDATES = [
     {
-        "ticker": "CARB.L",
-        "label": "EU Carbon ETC (CARB.L, USD)",
+        "ticker": "CARB.L",   # the ETC's key in this code; every page reads its euro line, eur_line(): CARB.MI
+        "label": "EU Carbon ETC (CARB.MI, EUR)",
         "short": "EU Carbon ETC",
-        "name": "EU Carbon ETC (CARB.L, USD)",
-        "unit": "ETC price, USD (tracks EUA futures)",
+        "name": "EU Carbon ETC (CARB.MI, EUR)",
+        "unit": "ETC price, EUR (tracks EUA futures)",
         "pure_eu": True,
-        "note": ("WisdomTree Carbon ETC, USD line on the LSE (the GBP line is CARP). It tracks ICE "
-                 "EUA futures, but the quote is an ETC share price in USD, not €/tCO2, so its "
-                 "returns also carry EUR/USD moves, roll yield and fees. The ETC's series here starts on 1 Sep 2021: WisdomTree "
-                 "gives 24 Aug 2021 as the ETC's inception date, so Yahoo's earlier CARB.L prices are not this ETC."),
+        "note": ("WisdomTree Carbon ETC (ISIN JE00BP2PWW32), read on its euro line on Borsa Italiana (CARB.MI). "
+                 "CARB.L, the ETC's USD line on the LSE, carries EUR/USD in every move, so the platform reads carbon "
+                 "on the euro line. The ETC tracks ICE EUA futures, but the quote is an ETC share price, not €/tCO2, so "
+                 "its returns also carry roll yield and fees. Its series here starts on 01 Sep 2021: WisdomTree gives "
+                 "24 Aug 2021 as the ETC's inception date, so Yahoo Finance's earlier rows are not this ETC."),
     },
     {
         "ticker": "KRBN",
@@ -66,7 +67,7 @@ CARBON_CANDIDATES = [
 
 
 
-# How long a fallback carbon benchmark (KRBN, ICLN) is kept before CARB.L is tried again. CARB.L itself is kept for
+# How long a fallback carbon benchmark (KRBN, ICLN) is kept before CARB.MI is tried again. CARB.MI itself is kept for
 # an hour, like every other download; one empty answer from Yahoo must not switch every visitor to a proxy for an
 # hour (20 Dec 2026 fault test, r2/43 #4).
 CARBON_RECHECK_SECONDS = 300
@@ -78,12 +79,13 @@ class _CarbonFallback(Exception):
 
 @st.cache_data(ttl=CARBON_RECHECK_SECONDS, show_spinner="Resolving carbon benchmark...")
 def _probe_carbon():
-    """The first carbon candidate that yfinance can actually serve (CARB.L is asked twice before a proxy is used)."""
+    """The first carbon candidate that yfinance can actually serve, probed on the line the pages read (the ETC's euro
+    line, CARB.MI, is asked twice before a proxy is used)."""
     probe_start = (pd.Timestamp.today() - pd.Timedelta(days=730)).strftime("%Y-%m-%d")
     for i, cand in enumerate(CARBON_CANDIDATES):
         for _try in range(2 if i == 0 else 1):
             try:
-                probe = yf.download(cand["ticker"], start=probe_start, progress=False)
+                probe = yf.download(eur_line(cand["ticker"]), start=probe_start, progress=False)
                 if probe is not None and not probe.empty and probe["Close"].squeeze().notna().sum() > 30:
                     return cand
             except Exception:
@@ -93,7 +95,8 @@ def _probe_carbon():
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def _carbon_primary():
-    """CARB.L when Yahoo serves it, cached for an hour; raises _CarbonFallback otherwise (not cached)."""
+    """The EU Carbon ETC when Yahoo serves its euro line (CARB.MI), cached for an hour; raises _CarbonFallback
+    otherwise (not cached)."""
     cand = _probe_carbon()
     if cand["ticker"] != CARBON_CANDIDATES[0]["ticker"]:
         raise _CarbonFallback
@@ -101,8 +104,8 @@ def _carbon_primary():
 
 
 def resolve_carbon_benchmark():
-    """Return the first carbon candidate that yfinance can actually serve. CARB.L is kept for an hour; a fallback
-    (KRBN, ICLN) only for CARBON_RECHECK_SECONDS, after which CARB.L is tried again."""
+    """Return the first carbon candidate that yfinance can actually serve. The EU Carbon ETC is kept for an hour; a
+    fallback (KRBN, ICLN) only for CARBON_RECHECK_SECONDS, after which CARB.MI is tried again."""
     try:
         return _carbon_primary()
     except _CarbonFallback:
@@ -110,16 +113,21 @@ def resolve_carbon_benchmark():
 
 
 def carbon_fallback_line(carbon):
-    """One line for the page when the carbon benchmark is not CARB.L, else ''."""
+    """One line for the page when the carbon benchmark is not the EU Carbon ETC, else ''."""
     first = CARBON_CANDIDATES[0]
     if carbon["ticker"] == first["ticker"]:
         return ""
     what = ("a clean-energy equity fund, not a carbon price" if carbon["ticker"] == "ICLN"
             else "not a pure EU carbon price")
-    return (f"⚠️ Yahoo Finance returned no `{first['ticker']}` prices, so carbon on this page is "
-            f"{carbon['label']}, {what}. `{first['ticker']}` is tried again every "
+    line = eur_line(first["ticker"])
+    return (f"⚠️ Yahoo Finance returned no `{line}` prices ({first['label']}), so carbon on this page is "
+            f"{carbon['label']}, {what}. `{line}` is tried again every "
             f"{CARBON_RECHECK_SECONDS // 60} minutes.")
 
+
+
+# The carbon selector's name before Dec 2026: a saved selection or link with it stays on carbon.
+OLD_CARBON_NAMES = ("EU Carbon ETC (CARB.L, USD)",)
 
 
 OIL_BARREL_TERMS = ['a barrel', 'per barrel', 'barrels a day', 'barrels per day', 'bpd']
@@ -253,7 +261,7 @@ def context(warn_carbon=True):
     name = st.session_state.get("commodity")
     if name in RETIRED:
         name = None
-    if name not in commodities and name in {c["name"] for c in CARBON_CANDIDATES}:
+    if name not in commodities and (name in {c["name"] for c in CARBON_CANDIDATES} or name in OLD_CARBON_NAMES):
         name = carbon["name"]
     if name not in commodities:
         name = next(iter(commodities))
@@ -278,6 +286,7 @@ def context(warn_carbon=True):
 
 
 # ─── Data Download (cached) ───
+CORE_MIN_ROWS = 30   # prices compute_core needs in the range (the Risk and Market pages' figures)
 STALE_RUN = 5   # this many identical consecutive closes = a stale feed (suspension, no trading)
 
 
@@ -539,6 +548,64 @@ def show_skipped_days_note(ticker, start, end=None):
 _ZERO_VOLUME_NOTE = {"CARB.L", "CARB.MI"}   # thinly traded: say when the latest day has no trade
 
 
+def untraded_last_row(price, volume):
+    """True when the last row of `price` repeats the row before it and Yahoo shows no volume for it (0 or none):
+    a row opened before the first trade (BZ=F on Mon 21 Dec 2026 at 07:34 Berlin: 90.02, Friday's price)."""
+    p = pd.Series(price, dtype=float).dropna()
+    if len(p) < 2 or p.iloc[-1] != p.iloc[-2]:
+        return False
+    v = volume.get(p.index[-1]) if volume is not None else None
+    return v is None or pd.isna(v) or float(v) == 0
+
+
+def untraded_base(price, volume):
+    """(last traded day, days without a trade) behind the 1-day change of `price`, when the row it starts from and
+    any rows just before it have zero volume, else None. CARB.MI's +5.02% on 17 Dec 2026 starts from 16 Dec, a row
+    with no trade that repeats 15 Dec's close, so it covers 16 and 17 Dec."""
+    p = pd.Series(price, dtype=float).dropna()
+    if volume is None or len(p) < 3:
+        return None
+    no_trade = []
+    for d in reversed(p.index[:-1]):
+        v = volume.get(d)
+        if v is None or pd.isna(v) or float(v) != 0:
+            return (d, list(reversed(no_trade))) if no_trade else None
+        no_trade.append(d)
+    return None
+
+
+def untraded_words(span, last_day):
+    """'no trade on 16 Dec, so it covers 15 Dec to 17 Dec' for untraded_base's or missing_rows_span's result."""
+    d0, days = span[0], span[1]
+    missing = span[2] if len(span) > 2 else []
+    _d = lambda xs: ", ".join(f"{d:%d %b}" for d in xs)
+    parts = ([f"no trade on {_d(days)}"] if days else []) + ([f"no row for {_d(missing)}"] if missing else [])
+    return f"{' and '.join(parts)}, so it covers {d0:%d %b} to {pd.Timestamp(last_day):%d %b}"
+
+
+def _milan_closed(d):
+    """Days Borsa Italiana is closed or may close, so a missing row on them is not named: 1 Jan, Good Friday, Easter
+    Monday, 1 May and 24 to 26 and 31 Dec (borsaitaliana.it lists 1 Jan, Good Friday and Easter Monday for 2027,
+    read 21 Dec 2026; the others are left out to stay silent rather than wrong)."""
+    from dateutil.easter import easter
+    d = pd.Timestamp(d).date()
+    e = easter(d.year)
+    return ((d.month, d.day) in {(1, 1), (5, 1), (12, 24), (12, 25), (12, 26), (12, 31)}
+            or d in (e - dt.timedelta(days=2), e + dt.timedelta(days=1)))
+
+
+def missing_rows_span(price):
+    """For a Borsa Italiana line (CARB.MI), the weekdays between the last two rows of `price` that have no row on
+    Yahoo Finance, as untraded_words' span (base day, [], missing days), else None. CARB.MI had no row for Fri
+    18 Dec 2026, so its change to 21 Dec covers two trading days."""
+    p = pd.Series(price, dtype=float).dropna()
+    if len(p) < 2:
+        return None
+    a, b = p.index[-2], p.index[-1]
+    gap = [d for d in pd.bdate_range(a + pd.Timedelta(days=1), b - pd.Timedelta(days=1)) if not _milan_closed(d)]
+    return (a, [], gap) if gap else None
+
+
 def header_contract(ticker, start, last_day, today=None):
     """The front contract by the exchange expiry rule (front_by_rule) on `last_day`, for the price header.
 
@@ -649,12 +716,26 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     price = core.get('header_price', core['df_analysis']['Price']).dropna()
     if len(price) < 2:
         return
+    _today_ny = new_york_today() if pd.Timestamp(end_date).date() >= berlin_today() else None
+    # A futures row not yet settled that repeats the day before with no volume has had no trade yet: the header
+    # stays on the day before, as the statistics and the Risk page's price line do (BZ=F on Mon 21 Dec 2026, 07:34).
+    _untraded = None
+    if ticker.endswith("=F") and futures_row_state(price.index[-1]) != 'close':
+        _d = price.index[-1]
+        _hc0 = header_contract(ticker, start, _d, today=_today_ny)
+        _own0 = _hc0["own"] if _hc0 is not None else None
+        _shown = (_own0, None) if _own0 is not None and len(_own0) >= 2 and _own0.index[-1] == _d else \
+            (price, shared_download(ticker, start).attrs.get("volume"))
+        if untraded_last_row(*_shown):
+            _untraded = (_d, _shown[0].index[-2])
+            price = price.iloc[:-1]
+            if len(price) < 2:
+                return
     last_day = price.index[-1]
     _unit = (unit if ticker in CURVE_ROOTS or ticker in SETTLED_ONLY else "EUR" if ticker.endswith(".MI")
              else "USD")
     _dec = PRICE_DECIMALS.get(ticker, 2)
-    hc = header_contract(ticker, start, last_day,
-                         today=new_york_today() if pd.Timestamp(end_date).date() >= berlin_today() else None)
+    hc = header_contract(ticker, start, last_day, today=_today_ny)
     root = CURVE_ROOTS[ticker][0] if ticker in CURVE_ROOTS else None
     # Which contract the figures are, and a note when that is not what Yahoo's continuous series shows:
     #  - the series shows the rule's front contract: its prices, labelled with that contract;
@@ -726,9 +807,14 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     _label = (f"{_kind}, {contract_delivery(shown_sym, root):%b-%y} contract ({last_day:%d %b})" if shown_sym
               else f"{_kind}, {_hg_month:%b-%y} contract ({last_day:%d %b})" if _hg_month
               else f"{_kind} ({last_day:%d %b})")
+    # The 1-day change from a row without a trade covers more than one day (volume of the series shown only).
+    _span1 = None if own_used or _hg_own else untraded_base(price, shared_download(ticker, start).attrs.get("volume"))
+    if _span1 is None and ticker.endswith(".MI"):
+        _span1 = missing_rows_span(price)
     c1, c2, c3 = st.columns(3)
     c1.metric(_label, f"{last:.{_dec}f} {_unit}")
-    c2.metric(f"1-day change (from {price.index[-2]:%d %b})", "n/a" if ret_1 is None else f"{ret_1:+.2f}%")
+    c2.metric(f"1-day change (from {price.index[-2]:%d %b})", "n/a" if ret_1 is None else f"{ret_1:+.2f}%",
+              help=(f"Yahoo Finance shows {untraded_words(_span1, last_day)}." if _span1 else None))
     if len(price) >= 6:
         c3.metric(f"5-day change (from {price.index[-6]:%d %b})", "n/a" if ret_5 is None else f"{ret_5:+.2f}%")
     rc = core.get('rolls')
@@ -750,8 +836,12 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     in_5 = [d for d in rolls if len(price) >= 6 and d > price.index[-6]]
     # The two changes as shown, for the Market page's "Is this move unusual?" line (None: not shown).
     core['header_moves'] = dict(day=last_day, ret_1=ret_1, roll_1=last_day in rolls, roll_5=bool(in_5), price=price,
+                                span_1=_span1,
                                 ret_5=(last / float(price.iloc[-6]) - 1) * 100 if len(price) >= 6 else None)
     bits = [b for b in (early_note, _hg_note) if b]
+    if _untraded:
+        bits.append(f"Yahoo Finance's {_untraded[0]:%d %b} row repeats {_untraded[1]:%d %b} with no volume, so it is "
+                    "left out: no trade yet.")
     if _nonpos and (ret_1 is None or ret_5 is None):
         bits.append(f"{name} settled at {float(price.loc[_nonpos[-1]]):.2f} on {_nonpos[-1]:%d %b %Y}: a % change "
                     "from or to a price at or below zero is not defined.")
@@ -1024,7 +1114,7 @@ def compute_core(ticker, compare_ticker, start, end):
     # commodity's volatility and VaR. The comparison is simply missing on those days.
     df_analysis = df[df['Price'] > 0].copy()
     df_analysis['Compare'] = df_analysis['Compare'].where(df_analysis['Compare'] > 0)
-    if len(df_analysis) < 30:
+    if len(df_analysis) < CORE_MIN_ROWS:
         return None
 
     # 30-day volatility on the commodity's own trading days, stale days kept as rows without a return
@@ -3168,6 +3258,11 @@ def gas_season(delivery):
     return f"Summer {y:02d}"
 
 
+# A GARCH fit with alpha below this barely reacts to new returns: its forecast is flat (the Market page's checks
+# show n/a, the Risk page says why the line is flat; audit r/34 #5).
+GARCH_MIN_ALPHA = 0.01
+
+
 # ─── Stress tests of the Risk page's book (spec 2026-11-23, third version) ───
 # The book is in euros. Brent and WTI are futures quoted in USD: a position's euro P&L on a day is
 # w x r_USD x X(t-1) / X(t), with X the EUR/USD close (dollars per euro) on the instrument's own trading days, so the
@@ -3283,6 +3378,32 @@ def status_reason(st_):
             'before': f"no prices after {st_['last']:%d %b %Y}" if st_['last'] is not None else "",
             'short': f"only {st_['rows']} prices in the selected range",
             'ok': ""}[st_['state']]
+
+
+def range_message(ticker, name, start, end, today=None):
+    """Why the Risk or Market page has no figures for `ticker` from `start` to `end`, one line each (audit r/34 #4:
+    a reversed range, a start after today and TTF in Jan to Apr 2017 all read "at least 30 days of data required")."""
+    today = berlin_today() if today is None else pd.Timestamp(today).date()
+    s, e = pd.Timestamp(start).date(), pd.Timestamp(end).date()
+    if s > e:
+        return "The start date is after the end date. Choose a start date before the end date."
+    if s > today:
+        return f"The start date is after today ({today:%d %b %Y}), so there are no prices yet. Choose an earlier one."
+    st_ = series_status(ticker, start, end)
+    if st_['state'] == 'failed':
+        return f"No figures for {name}: Yahoo Finance returned no prices. Try again later."
+    if st_['state'] == 'after':
+        return (f"No figures for {name}: its prices start on {st_['first']:%d %b %Y}, after the end date. Choose a "
+                "later end date.")
+    if st_['state'] == 'before':
+        return (f"No figures for {name}: its last price is of {st_['last']:%d %b %Y}, before the start date. Choose "
+                "an earlier start date.")
+    late_first = st_['first'] is not None and st_['first'] > pd.Timestamp(s)
+    hint = (f" Its prices start on {st_['first']:%d %b %Y}, so choose a later end date." if late_first else
+            " The range is longer, so the download came back short: try again later." if (e - s).days > 60 else
+            " Choose an earlier start date.")
+    return (f"No figures for {name}: {st_['rows']} trading days with a price from {s:%d %b %Y} to {e:%d %b %Y}, and "
+            f"at least {CORE_MIN_ROWS} are needed." + hint)
 
 
 def missing_book_legs(start, end, positions, carbon_short, carbon_ticker):
