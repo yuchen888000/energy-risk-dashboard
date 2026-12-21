@@ -432,7 +432,9 @@ GEN_TYPES = {"Fossil gas": "gas", "Fossil brown coal / lignite": "lignite", "Fos
 # oil 0.6%, the figures of the 16 Dec 2026 audit; checked 20 Dec 2026).
 _NOT_GENERATION = {"Hydro pumped storage consumption", "Cross border electricity trading", "Load", "Residual load",
                    "Renewable share of load", "Renewable share of generation"}
-_GEN_VERSION = 2   # cache key: version 1 cached the gas series alone
+# Wind output, onshore plus offshore (Energy-Charts names, checked 21 Dec 2026), for the drivers of the spread's moves.
+WIND_TYPES = ("Wind onshore", "Wind offshore")
+_GEN_VERSION = 3   # cache key: version 1 cached the gas series alone, version 2 had no wind column
 
 
 def _fetch_generation_year(year):
@@ -446,6 +448,8 @@ def _fetch_generation_year(year):
     raw = pd.DataFrame({k: pd.to_numeric(pd.Series(v), errors="coerce").values for k, v in types.items()
                         if k not in _NOT_GENERATION and v is not None}, index=idx)
     out = raw[[k for k in GEN_TYPES if k in raw]].rename(columns=GEN_TYPES)
+    _w = [k for k in WIND_TYPES if k in raw]
+    out["wind"] = raw[_w].sum(axis=1, min_count=1) if _w else float("nan")
     out["total"] = raw.sum(axis=1, min_count=1)
     out = out[out.index.year == year].dropna(subset=["gas"])
     out = out[~out.index.duplicated()].sort_index()
@@ -477,7 +481,7 @@ def load_generation(start, end, today=None):
             if year <= this_year:
                 errors.append(f"{year}: {plain_error(e)}")
     if not parts:
-        return pd.DataFrame(columns=[*GEN_TYPES.values(), "total"], dtype=float), errors
+        return pd.DataFrame(columns=[*GEN_TYPES.values(), "wind", "total"], dtype=float), errors
     s = pd.concat(parts).sort_index()
     s = s[~s.index.duplicated()]
     days = s.index.tz_localize(None).normalize()
@@ -516,6 +520,22 @@ def generation_shares(gen, window_days=30):
     w = gen[(day >= first) & (day <= last) & ok.values]
     shares = {k: w[k].sum() / w["total"].sum() for k in GEN_TYPES.values() if k in w}
     return shares, first, last
+
+
+def peak_wind(gen):
+    """Average German wind output (onshore plus offshore, GW) over the peak block (weekdays 08:00 to 20:00) of each
+    Berlin day with complete wind data; empty without a wind column."""
+    if gen.empty or "wind" not in gen:
+        return pd.Series(dtype=float)
+    w = gen["wind"]
+    ok = w.notna()
+    full = set(_complete_days(gen.index, ok.values))
+    pk = is_peak(gen.index) & ok.values
+    day = gen.index.tz_localize(None).normalize()
+    out = (w[pk].groupby(day[pk]).mean() / 1000.0)
+    out = out[out.index.isin(full)]
+    out.index = pd.to_datetime(out.index)
+    return out
 
 
 def gas_weighted_price(prices, gas_mw):
