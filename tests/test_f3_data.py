@@ -304,3 +304,16 @@ def test_wti_april_2020_header_and_statistics(monkeypatch):
 def test_eur_line_of_the_carbon_etc():
     assert common.eur_line("CARB.L") == "CARB.MI"
     assert common.eur_line("KRBN") == "KRBN"
+
+
+def test_repeated_last_row_from_yahoo_is_dropped(monkeypatch):
+    # Audit r5/33 B3: Yahoo repeated its last row; the Power page stopped on "The truth value of a Series is
+    # ambiguous" and the Risk book on "cannot reindex on an axis with duplicate labels".
+    idx = pd.bdate_range("2026-01-01", "2026-12-18")
+    cols = pd.MultiIndex.from_product([["Close", "Volume"], ["BZ=F"]])
+    d = pd.DataFrame(np.c_[np.linspace(60, 70, len(idx)), np.full(len(idx), 100.0)], index=idx, columns=cols)
+    d = pd.concat([d, d.iloc[[-1]]])
+    monkeypatch.setattr(common, "_batch_contracts", lambda t, day: [])
+    monkeypatch.setattr(common.yf, "download", lambda *a, **k: d)
+    out = common._download_batch.__wrapped__("BZ=F", idx[0].date(), idx[-1].date())
+    assert out.index.is_unique and len(out) == len(idx) and out["BZ=F"].iloc[-1] == 70.0

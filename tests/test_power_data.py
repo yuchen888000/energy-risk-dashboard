@@ -182,3 +182,12 @@ def test_peak_wind_weekday_peak_hours_complete_days_only():
     assert power_data.peak_wind(g.drop(columns="wind")).empty
     shares, _, _ = power_data.generation_shares(g)
     assert set(shares) == {"gas", "lignite", "hard coal", "oil"}
+
+
+def test_eex_current_report_404_late_in_the_year_is_not_called_unpublished(monkeypatch):
+    # Audit r5/33 #1: on 21 Dec 2026 a 404 for the 2026 file was reported as "EEX has not published its 2026 report".
+    def fetch(year):
+        raise _http_error(404, power_data.EEX_URL.format(year=year))
+    monkeypatch.setattr(power_data, "fetch_eex_year", fetch)
+    _, errors = power_data.load_eua_auctions(D(2026, 12, 1), D(2026, 12, 21), today=D(2026, 12, 21))
+    assert errors == ["2026: EEX's report file was not found (HTTP 404)"]

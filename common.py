@@ -369,6 +369,12 @@ def _download_batch(ticker, first, today):
     except Exception as e:
         print(f"[download] {ticker} failed: {e!r}", flush=True)
         data = None
+    if data is not None and not data.empty:
+        # Yahoo can repeat its last row (21 Dec 2026 fault test, audit r5/33 B3): with two rows of one date the Power
+        # page stopped on "The truth value of a Series is ambiguous" and the Risk book on "cannot reindex on an axis
+        # with duplicate labels". One row per date is kept, the last. (A second row of the same day at another time
+        # of day is handled where the rows are matched to dates.)
+        data = data[~data.index.duplicated(keep="last")]
     close = None
     if data is not None and not data.empty and 'Close' in data:
         close = data['Close']
