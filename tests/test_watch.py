@@ -45,6 +45,12 @@ def _body(line):
     return line.split(": ", 1)[1]
 
 
+def _words(line):
+    """The words of a line's text. '(checked <date>)' is left out wherever it stands: it used to stand after
+    'To watch', outside the text, and now follows the policy sentence when the number line is automatic (B3)."""
+    return re.sub(r" \(checked \d\d \w{3} \d{4}\)", "", _body(line)).split()
+
+
 # ─── Expiry ───
 def _dated_lines():
     """(ticker, kind, last day) of every dated line that can show by default. The EIA number lines are left out:
@@ -92,7 +98,7 @@ def test_every_block_is_short_and_has_no_dashes(day):
               common.watch_line("HO=F", today=day, auto=_eia("WDISTUS1")),
               common.watch_line("TTF=F", today=day, auto=_agsi())]
     for line in filter(None, lines):
-        assert len(_body(line).split()) <= 55, line
+        assert len(_words(line)) <= 55, line
         assert not re.search("[\u2013\u2014]", line)
 
 
@@ -117,7 +123,7 @@ def test_parse_eia_leaf_crude_and_distillate():
     assert s.index[-1] == dt.date(2026, 12, 11) and s.iloc[-1] == 422481 and s.loc[dt.date(2026, 12, 4)] == 424555
     n = _eia("WCESTUS1")
     assert (n["week"], n["value"], n["change"]) == (dt.date(2026, 12, 11), 422481, -2074)
-    assert round(n["avg5"] / 1e3, 1) == 427.7                      # 2021 to 2025, the weeks nearest 11 Dec
+    assert round(n["avg5"] / 1e3, 1) == 427.7                      # EIA's weeks i-52 ... i-261 (10 Dec 2021 to 12 Dec 2025)
     d = _eia("WDISTUS1")
     assert (d["value"], d["change"], round(d["avg5"] / 1e3, 1)) == (113340, 637, 118.8)
 
@@ -136,7 +142,7 @@ def test_dated_eia_lines_read_like_the_automatic_ones():
     # The dated copies hold the same numbers as the 16 Dec pages, so the page reads the same whichever is shown.
     day = dt.date(2026, 12, 21)
     for t, sid in (("CL=F", "WCESTUS1"), ("HO=F", "WDISTUS1")):
-        assert _body(common.watch_line(t, today=day)) == _body(common.watch_line(t, today=day, auto=_eia(sid)))
+        assert _words(common.watch_line(t, today=day)) == _words(common.watch_line(t, today=day, auto=_eia(sid)))
 
 
 def test_parse_eia_leaf_skips_withheld_and_empty_cells():
@@ -182,8 +188,10 @@ def test_live_eia_line_and_its_fallbacks(monkeypatch):
     assert line.startswith("To watch: US commercial crude stocks were 422.5m barrels") and line.endswith(
         "Lower stocks lift WTI.")
     ho = common.watch_line("HO=F")
-    assert ho.startswith("To watch (checked 21 Dec 2026): US distillate stocks were 113.3m barrels")
-    assert "Russia bans most diesel exports to 31 Jan 2027. Lower stocks lift diesel;" in ho
+    # Automatic numbers with a dated policy line: the check date follows the policy sentence it belongs to (B3).
+    assert ho.startswith("To watch: US distillate stocks were 113.3m barrels")
+    assert ("Russia bans producers' diesel exports to 31 Jan 2027, with exemptions (checked 21 Dec 2026). Lower "
+            "stocks lift diesel;") in ho
     # A failing fetch: the dated line, then (past its last day) the calendar line. Never an exception.
     watch_data._eia_page.clear()
     monkeypatch.setattr(watch_data.requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.Timeout()))
@@ -204,7 +212,9 @@ def test_a_failed_source_is_left_alone_for_a_while(monkeypatch):
 def test_stale_eia_week_is_not_shown():
     n = _eia("WCESTUS1")                         # released 16 Dec; the next release is 23 Dec
     on_time = common.watch_line("CL=F", today=dt.date(2026, 12, 24), auto=n)
-    assert "422.5m" in on_time and "next Wed 23 Dec" in on_time          # the day after a late release
+    # The day after the 23 Dec release with the 11 Dec week still the latest: no past "next" time (C2).
+    assert "422.5m" in on_time and "The 23 Dec report is not in; next 30 Dec." in on_time
+    assert "next Wed 23 Dec" not in on_time
     late = common.watch_line("CL=F", today=dt.date(2026, 12, 25), auto=n)
     assert "422.5m" not in late and late.startswith("To watch: The US EIA's weekly commercial crude stocks")
 
@@ -261,10 +271,11 @@ def test_no_key_shows_the_dated_storage_line(monkeypatch):
     # No secrets file in tests: no key, no call, the dated TTF line as before.
     assert watch_data.agsi_key() is None and watch_data.agsi_numbers(dt.date(2026, 12, 21)) is None
     monkeypatch.setattr(common, "berlin_today", lambda: dt.date(2026, 12, 21))
+    # The dated line compares with the same day a year earlier too (B2: 67.51% on gas day 19 Dec 2025, AGSI+).
     assert common.watch_line("TTF=F") == (
-        "To watch (checked 20 Dec 2026): EU gas storage was 55.7% full on 19 Dec, down from 64.5% on 30 Nov (GIE "
-        "AGSI+). The EU ban on all Russian LNG imports applies from 01 Jan 2027. Faster storage draws or fewer LNG "
-        "cargoes lift TTF.")
+        "To watch (checked 20 Dec 2026): EU gas storage was 55.7% full on 19 Dec, down from 64.5% on 30 Nov; a year "
+        "earlier it was 67.5% (GIE AGSI+). The EU ban on all Russian LNG imports applies from 01 Jan 2027. Faster "
+        "storage draws or fewer LNG cargoes lift TTF.")
 
 
 def test_with_a_key_the_storage_line_is_automatic(monkeypatch):
@@ -291,9 +302,9 @@ def test_with_a_key_the_storage_line_is_automatic(monkeypatch):
     monkeypatch.setattr(common, "watch_auto", lambda t, now=None: watch_data.agsi_numbers(dt.date(2026, 12, 21))
                         if t == "TTF=F" else None)
     line = common.watch_line("TTF=F")
-    assert line == ("To watch (checked 20 Dec 2026): EU gas storage was 55.7% full on 19 Dec, down from 66.7% on 19 "
-                    "Nov; a year earlier it was 70.1% (GIE AGSI+). The EU ban on all Russian LNG imports applies from "
-                    "01 Jan 2027. Faster storage draws or fewer LNG cargoes lift TTF.")
+    assert line == ("To watch: EU gas storage was 55.7% full on 19 Dec, down from 66.7% on 19 Nov; a year earlier it "
+                    "was 70.1% (GIE AGSI+). The EU ban on all Russian LNG imports applies from 01 Jan 2027 (checked "
+                    "20 Dec 2026). Faster storage draws or fewer LNG cargoes lift TTF.")
     assert sent[0] == ("https://agsi.gie.eu/api", {"type": "eu", "size": 40}, {"x-key": "test-key-not-real"})
     assert sent[1][1] == {"type": "eu", "from": "2025-12-16", "to": "2025-12-19", "size": 10}
 
@@ -312,7 +323,7 @@ def test_directions():
     so = {t: [p[3] for p in w["policy"]] + [w["so"]] for t, w in common.WATCH.items()}
     assert "Faster storage draws lift TTF." in so["TTF=F"]                 # draws empty storage: bullish gas
     assert "Lower stocks lift WTI." in so["CL=F"]
-    assert any(s.startswith("Lower stocks lift diesel") and "end would weigh on the diesel crack spread" in s
+    assert any(s.startswith("Lower stocks lift diesel") and "end weighs on the diesel crack spread" in s
                for s in so["HO=F"])
     # The auction restart has no sourced direction (audit r6/03 B3): no direction sentence, only the facts.
     assert so["CARB.L"][0] == ""
@@ -365,7 +376,9 @@ def test_fallback_lines_on_fixed_dates(day):
             dt.date(2027, 1, 2): "Wed 06 Jan 2027"}[day]
     assert eia.startswith("To watch: ") and want in eia and "16:30 Berlin time" in eia
     ho = common.watch_line("HO=F", today=day)
-    assert "distillate" in ho and want in ho and "Russia bans most diesel exports" in ho
+    assert "distillate" in ho and want in ho and "Russia bans producers' diesel exports" in ho
+    # The calendar line carries its own dates: the check date follows the policy sentence, not "To watch" (B3).
+    assert ho.startswith("To watch: The US EIA's") and "with exemptions (checked 21 Dec 2026)." in ho
     if day > dt.date(2026, 12, 31):
         assert common.watch_line("TTF=F", today=day) == ("To watch: EU gas storage, which GIE AGSI+ publishes for each "
                                                          "gas day (agsi.gie.eu). Faster storage draws lift TTF.")
@@ -381,3 +394,74 @@ def test_carbon_and_brent_fallbacks():
         "To watch: Gulf oil exports in the IEA's monthly Oil Market Report (iea.org). A faster Gulf recovery adds "
         "supply and weighs on Brent.")
     assert common.watch_fallback("HG=F", dt.date(2027, 1, 5)) == ""
+
+
+# ─── Round 6 audit 07: check date placement (B3), EIA's five-year weeks (C1), a passed release time (C2) ───
+def test_check_date_stands_next_to_the_hand_checked_sentence():
+    day = dt.date(2026, 12, 21)
+    # Dated numbers: the check date stays in front of them.
+    assert common.watch_line("HO=F", today=day).startswith("To watch (checked 21 Dec 2026): US distillate stocks")
+    assert common.watch_line("TTF=F", today=day).startswith("To watch (checked 20 Dec 2026): EU gas storage")
+    # Automatic numbers: "To watch:" is bare, the date follows the policy sentence; once only.
+    ho = common.watch_line("HO=F", today=day, auto=_eia("WDISTUS1"))
+    ttf = common.watch_line("TTF=F", today=day, auto=_agsi())
+    for line, policy in ((ho, "with exemptions (checked 21 Dec 2026)."), (ttf, "01 Jan 2027 (checked 20 Dec 2026).")):
+        assert line.startswith("To watch: ") and policy in line and line.count("(checked") == 1
+    # No number line: the policy sentence opens the line and keeps the date in front.
+    assert common.watch_line("BZ=F", today=day).startswith("To watch (checked 21 Dec 2026): Gulf oil exports")
+    assert common.watch_line("CARB.L", today=day).startswith("To watch (checked 21 Dec 2026): EEX's EUA auctions")
+    # A line with no hand-checked fact carries no check date.
+    assert "(checked" not in common.watch_line("CL=F", today=day, auto=_eia("WCESTUS1"))
+
+
+def _weekly(first, last):
+    """A synthetic weekly series (Fridays), each value its own date's ordinal, so every pick can be traced."""
+    days = pd.date_range(first, last, freq="W-FRI")
+    return pd.Series([float(d.toordinal()) for d in days], index=[d.date() for d in days])
+
+
+def _nearest_same_date(s, day):
+    """The rule five_year_average used before round 6: the week nearest the same calendar date, five years back."""
+    idx = pd.DatetimeIndex(s.index)
+    picks = []
+    for k in range(1, 6):
+        try:
+            target = pd.Timestamp(day.replace(year=day.year - k))
+        except ValueError:
+            target = pd.Timestamp(day.replace(year=day.year - k, day=28))
+        picks.append(float(s.iloc[abs(idx - target).argmin()]))
+    return sum(picks) / 5
+
+
+def test_five_year_average_uses_eia_week_offsets():
+    s = _weekly("2018-01-05", "2028-12-29")
+    # Weeks ending 05 Mar 2027 to 25 Feb 2028 (52 weeks): year 3 is week i-157, not the week nearest the date.
+    weeks = [d for d in s.index if dt.date(2027, 3, 5) <= d <= dt.date(2028, 2, 25)]
+    assert len(weeks) == 52
+    for day in weeks:
+        want = [day - dt.timedelta(weeks=k) for k in (52, 104, 157, 209, 261)]
+        assert watch_data.five_year_average(s, day) == sum(d.toordinal() for d in want) / 5, day
+        assert watch_data.five_year_average(s, day) != _nearest_same_date(s, day), day
+    # Around that span both rules agree, as for the week to 11 Dec 2026 (the page's current numbers).
+    for day in (dt.date(2026, 12, 11), dt.date(2027, 2, 26), dt.date(2028, 3, 3)):
+        assert watch_data.five_year_average(s, day) == _nearest_same_date(s, day), day
+    # The picks for the week to 11 Dec 2026, as in EIA's own set: 12 Dec 2025 ... 10 Dec 2021.
+    picks = [dt.date(2026, 12, 11) - dt.timedelta(weeks=k) for k in watch_data.EIA_FIVE_YEAR_LAGS]
+    assert picks == [dt.date(2025, 12, 12), dt.date(2024, 12, 13), dt.date(2023, 12, 8), dt.date(2022, 12, 9),
+                     dt.date(2021, 12, 10)]
+
+
+def test_passed_release_time_is_not_given_as_next():
+    berlin = BERLIN
+    before = common.watch_line("CL=F", today=dt.datetime(2026, 12, 23, 16, 0, tzinfo=berlin))
+    assert "Released 16 Dec; next Wed 23 Dec, 16:30 Berlin time." in before
+    # After 16:30 on release day, the fetch failing: the dated line says the report is not in and gives the next.
+    after = common.watch_line("CL=F", today=dt.datetime(2026, 12, 23, 17, 0, tzinfo=berlin))
+    assert "422.5m" in after and "The 23 Dec report is not in; next 30 Dec." in after
+    assert "next Wed 23 Dec" not in after and "16:30" not in after
+    # The same with automatic numbers that still hold the old week, and across a holiday release (Thu 21 Jan, 18:00).
+    old = dict(_eia("WCESTUS1"), week=dt.date(2027, 1, 8), release=dt.date(2027, 1, 13))
+    at = common.watch_line("CL=F", today=dt.datetime(2027, 1, 21, 17, 0, tzinfo=berlin), auto=old)
+    assert "next Thu 21 Jan, 18:00 Berlin time" in at
+    late = common.watch_line("CL=F", today=dt.datetime(2027, 1, 21, 18, 30, tzinfo=berlin), auto=old)
+    assert "The 21 Jan report is not in; next 27 Jan." in late

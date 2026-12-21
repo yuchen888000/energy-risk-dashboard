@@ -25,7 +25,7 @@ To add the AGSI+ key on Streamlit Cloud: open the app, click **Manage app** (low
 AGSI_API_KEY = "your-key-here"
 ```
 
-The app reads it as `st.secrets["AGSI_API_KEY"]`; if the storage line does not change within a few minutes, reboot the app from the same ⋮ menu. Never put the key in the code or in a committed file. The key comes from registering at https://agsi.gie.eu/.
+The app reads it as `st.secrets["AGSI_API_KEY"]`; if the storage line does not change within a few minutes, reboot the app from the same ⋮ menu. Never put the key in the code or in a committed file. The key comes from registering at https://agsi.gie.eu/; the API is described in GIE's API User Manual v013 (06 Mar 2025), which agsi.gie.eu links to.
 
 ## Project Context
 

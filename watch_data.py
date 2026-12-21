@@ -9,9 +9,11 @@ weekly history (last week 11 Dec 2026, release 16 Dec, next release 23 Dec); the
 403 ("outside of a release window"), and eia.gov answered 403 to a browser User-Agent without browser headers, so
 requests' own User-Agent is sent.
 
-GIE AGSI+: https://agsi.gie.eu/api?type=eu with the key in the "x-key" header (GIE API documentation v007, section
-6.4, and its field table). Without a key the API answers {"error": "access denied", "message": "Invalid or missing API key",
-"data": []}. The key is read from st.secrets["AGSI_API_KEY"] and is never shown or logged."""
+GIE AGSI+: https://agsi.gie.eu/api?type=eu with the key in the "x-key" header (GIE API User Manual v013 of 06 Mar 2025,
+www.gie.eu/transparency-platform/GIE_API_documentation_v013.pdf, the version agsi.gie.eu links to on 21 Dec 2026:
+section 6.4 for the call and the header, section 2.3 for the AGSI fields gasDayStart, full and status). Without a key
+the API answers {"error": "access denied", "message": "Invalid or missing API key", "data": []}. The key is read from
+st.secrets["AGSI_API_KEY"] and is never shown or logged."""
 import datetime as dt
 import re
 import time
@@ -51,21 +53,24 @@ def parse_eia_leaf(html):
     return pd.Series(vals).sort_index(), release
 
 
-def five_year_average(s, day, years=5, max_gap_days=3):
-    """Average of the weeks nearest the same calendar date in each of the `years` years before `day` (for the week to
-    11 Dec 2026: 10 Dec 2021, 9 Dec 2022, 8 Dec 2023, 13 Dec 2024, 12 Dec 2025). None when a year has no week within
-    `max_gap_days` of that date."""
-    idx = pd.DatetimeIndex(s.index)
+# EIA's five-year average for week i: the weeks i-52, i-104, i-157, i-209 and i-261 of the weekly series (Weekly
+# Petroleum Status Report, Statistical Methodology, "Five-Year Average and Range": a one-week correction for years 3,
+# 4 and 5). Picking the week nearest the same calendar date gives a different year-3 week for every week ending
+# 05 Mar 2027 to 25 Feb 2028 (audit r6/07 C1).
+EIA_FIVE_YEAR_LAGS = (52, 104, 157, 209, 261)
+
+
+def five_year_average(s, day, lags=EIA_FIVE_YEAR_LAGS):
+    """EIA's five-year average for the week ending `day` (EIA_FIVE_YEAR_LAGS). The weekly series has no gaps, so week
+    i-k ends exactly 7*k days before `day`; each week is looked up by that date (for the week to 11 Dec 2026:
+    12 Dec 2025, 13 Dec 2024, 08 Dec 2023, 09 Dec 2022, 10 Dec 2021). None when one of those weeks is missing."""
+    vals = pd.Series(s.values, index=pd.DatetimeIndex(s.index)).dropna()
     picks = []
-    for k in range(1, years + 1):
-        try:
-            target = pd.Timestamp(day.replace(year=day.year - k))
-        except ValueError:                      # 29 Feb
-            target = pd.Timestamp(day.replace(year=day.year - k, day=28))
-        i = abs(idx - target).argmin()
-        if abs((idx[i] - target).days) > max_gap_days:
+    for k in lags:
+        week = pd.Timestamp(day) - pd.Timedelta(weeks=k)
+        if week not in vals.index:
             return None
-        picks.append(float(s.iloc[i]))
+        picks.append(float(vals[week]))
     return sum(picks) / len(picks)
 
 
@@ -80,10 +85,13 @@ def eia_stock_numbers(s, release):
             "release": release}
 
 
-def eia_sentence(what, n, next_release):
+def eia_sentence(what, n, next_release, following=None):
     """'US distillate stocks were 113.3m barrels in the week to 11 Dec (US EIA), up 0.6m, 5% below the five-year
     average. Released 16 Dec; next Wed 23 Dec, 16:30 Berlin time.' from eia_stock_numbers (or the same numbers typed from the
-    source for the dated line) and the next release as a Berlin datetime."""
+    source for the dated line) and the next release as a Berlin datetime. `following` (the release after
+    `next_release`) means next_release has passed without the new week on the page: the release dates then read
+    'The 23 Dec report is not in; next 30 Dec.', never a "next" time in the past (audit r6/07 C2), in as many
+    words as the usual dates, so the block stays within its length."""
     parts = [f"US {what} stocks were {n['value'] / 1e3:.1f}m barrels in the week to {n['week']:%d %b} (US EIA)"]
     if n.get("change") is not None:
         c = n["change"] / 1e3
@@ -93,6 +101,8 @@ def eia_sentence(what, n, next_release):
         parts.append("in line with the five-year average" if round(p) == 0
                      else f"{abs(p):.0f}% {'above' if p > 0 else 'below'} the five-year average")
     text = ", ".join(parts) + "."
+    if next_release is not None and following is not None:
+        return text + f" The {next_release:%d %b} report is not in; next {following:%d %b}."
     when = []
     if n.get("release"):
         when.append(f"Released {n['release']:%d %b}")

@@ -1,5 +1,5 @@
 {
- "_note": "Constructed test answer in the format of the GIE API documentation v007 (section 6.4 example and the field table): 19 Dec 2026 55.73 and 30 Nov 2026 64.52 as read on agsi.gie.eu on 20 Dec 2026; every other value is made up.",
+ "_note": "Constructed test answer in the format of the GIE API User Manual v013 of 06 Mar 2025 (section 6.4 example and the section 2.3 field table): 19 Dec 2026 55.73 and 30 Nov 2026 64.52 as read on agsi.gie.eu on 20 Dec 2026; every other value is made up.",
  "last_page": 1,
  "total": 40,
  "dataset": "EU",
