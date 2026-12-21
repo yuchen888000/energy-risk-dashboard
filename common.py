@@ -341,8 +341,10 @@ def _read_saved(ticker):
 
 def _series_calendar(ticker):
     """The business days of a series, for finding days Yahoo left out: NYMEX for the futures, London for an ETC on
-    the London Stock Exchange. None for anything else."""
-    return NYMEX_BDAYS if ticker.endswith("=F") else LONDON_BDAYS if ticker.endswith(".L") else None
+    the London Stock Exchange, Borsa Italiana for one on Borsa Italiana (CARB.MI, audit6 r/10 B2). None for anything
+    else."""
+    return (NYMEX_BDAYS if ticker.endswith("=F") else LONDON_BDAYS if ticker.endswith(".L")
+            else MILAN_BDAYS if ticker.endswith(".MI") else None)
 
 
 def _skipped_days(days, cal):
@@ -912,7 +914,9 @@ def show_price_header(core, ticker, name, unit, end_date, start):
     if var_99 is not None and ret_1 is not None and ret_1 < var_99 and last_day not in rolls:
         st.markdown(f"⚠️ **{name} fell {abs(ret_1):.2f}% on {last_day:%d %b}**, more than its 1-day VaR 99% of "
                     f"{abs(var_99):.2f}% (last {core['var_days']} trading days).")
-    return dict(last=last, day=last_day)
+    # `tracked`: the contract Yahoo's continuous series shows on `day` (header_contract), so the forward curve's
+    # front tile can say what the header caption says (2026-12 audit6 r/04 C2).
+    return dict(last=last, day=last_day, tracked=hc["tracked"] if hc is not None else None)
 
 
 def _raw_close(ticker, start, end):
@@ -1924,7 +1928,8 @@ _UNSETTLED_WHY = ("Yahoo Finance writes the evening session into the day's row u
 
 
 def futures_curve_words(trades, front_day, settled, now=None):
-    """The forward curve's wording for its contracts' last rows (`trades`, the dates of 'Last trade') and the
+    """The forward curve's wording for its contracts' last rows (`trades`, the dates of 'Last trade', shown as
+    "Price date") and the
     front contract's (`front_day`): dict(state, title, hover, caption). `title` is the phrase on the prices in
     the chart title, with `settled` (their dates as written there): 'latest prices 22 Oct 2026', 'prices of
     22 Oct 2026 (may not yet be settlements)' or 'latest closes 22 Oct 2026'; `hover` the help of the front-back
@@ -1950,7 +1955,7 @@ def futures_curve_words(trades, front_day, settled, now=None):
              'close': f"Both closes of {fd}."}[front_state]
     if state == 'close':
         caption = ("at its latest close (for a finished day normally the settlement), so prices can be from "
-                   "different days (see Last trade). ")
+                   "different days (see Price date). ")
     else:
         parts = []
         if 'live' in states:
@@ -1959,7 +1964,7 @@ def futures_curve_words(trades, front_day, settled, now=None):
         if 'unsettled' in states:
             parts.append(f"a row of {futures_live_from(now):%d %b} may not yet be the settlement ({_UNSETTLED_WHY})")
         caption = ("at its " + ("latest price" if state == 'live' else "last price") + ": " + "; ".join(parts)
-                   + ". Prices can be from different days (see Last trade). ")
+                   + ". Prices can be from different days (see Price date). ")
     return dict(state=state, title=title, hover=hover, caption=caption)
 
 
@@ -2007,6 +2012,14 @@ def last_value_note(ticker, end_date, last_day, now=None):
         return (f" The last value, of {pd.Timestamp(last_day):%d %b}, is a price during today's Borsa Italiana "
                 "session (09:04 to 17:30 Berlin time, closing auction to 17:35), not the close, so it can change "
                 "within the hour.")
+    if ticker.endswith(".MI"):
+        # "Latest close" only when no Borsa Italiana business day is missing after it (audit6 r/10 B2).
+        _gap = _skipped_days([pd.Timestamp(last_day), min(pd.Timestamp(_today),
+                                                          pd.Timestamp(end_date) + pd.Timedelta(days=1))],
+                             MILAN_BDAYS)
+        if _gap:
+            return (f" The last value is the close of {pd.Timestamp(last_day):%d %b}: Yahoo Finance has no row for "
+                    + ", ".join(f"{d:%d %b}" for d in _gap) + ".")
     return " The last value is the latest close."
 
 
@@ -2029,7 +2042,9 @@ def price_kind(ticker, end_date, last_day, now=None):
     if ticker in SETTLED_ONLY:
         return "Settlement"
     note = last_value_note(ticker, end_date, last_day, now)
-    return "Latest price" if note and "latest close" not in note else "Close"
+    # A session not yet closed: a futures row that is live or may not be settled, an ETC row during its session.
+    return ("Latest price" if any(k in note for k in ("latest price", "may not yet be", "during today's"))
+            else "Close")
 
 
 LONDON = ZoneInfo("Europe/London")
@@ -2185,8 +2200,14 @@ def price_position(close, last_day=None, last=None):
         s = s[s.index <= pd.Timestamp(last_day)]
     if len(s) < 2:
         return None
-    if last is not None:   # the price header's figure for the same day (a front contract's own close)
-        s.iloc[-1] = float(last)
+    # The price header's figure (`last`, of `last_day`): on the same day it replaces the series' row (a front
+    # contract's own close); on a later day (WTI and Brent: a latest price of 21 Dec 2026 after the settled row of
+    # 18 Dec) it is added as that day's row, so the line names the day of the price it uses (2026-12 audit6 r/04 A2).
+    if last is not None:
+        if last_day is not None and pd.Timestamp(last_day).normalize() > s.index[-1].normalize():
+            s = pd.concat([s, pd.Series([float(last)], index=[pd.Timestamp(last_day)])])
+        else:
+            s.iloc[-1] = float(last)
     day = s.index[-1]
     yr = s[s.index > day - pd.DateOffset(years=1)]
     q = s[(s.index >= PREWAR_START) & (s.index <= PREWAR_END)]
@@ -2194,20 +2215,24 @@ def price_position(close, last_day=None, last=None):
                 lo_day=yr.idxmin(), ref=float(q.median()) if day > PREWAR_END and len(q) >= 40 else None)
 
 
-def price_position_line(pos, dec=2, level_name="the Q4 2025 level"):
+def price_position_line(pos, dec=2, level_name="the Q4 2025 level", since=None):
     """'Price: x% below the 12-month high (h, dd Mon yy), y% above the low (l, dd Mon yy), z% above the pre-war level
     (median close of Oct to Dec 2025, r).' `level_name` is the volatility heading's name for that quarter
-    (vol_summary), so the page uses one name for it."""
+    (vol_summary), so the page uses one name for it. `since` (a 'Sep 2026'), when the prices start less than a year
+    back: the high and the low are then named 'the high since Sep 2026' and 'the low since Sep 2026', as the top
+    box names them (audit6 r/10 B3: a 60-row download)."""
     if pos is None:
         return ""
+    _hi = "the 12-month high" if since is None else f"the high since {since}"
+    _lo = "the low" if since is None else f"the low since {since}"
 
     def _pct(a, b):
         return (a / b - 1) * 100
-    parts = ["at its 12-month high" if pos['last'] >= pos['hi'] else
-             f"{abs(_pct(pos['last'], pos['hi'])):.0f}% below the 12-month high ({pos['hi']:.{dec}f}, "
+    parts = [("at its 12-month high" if since is None else f"at {_hi}") if pos['last'] >= pos['hi'] else
+             f"{abs(_pct(pos['last'], pos['hi'])):.0f}% below {_hi} ({pos['hi']:.{dec}f}, "
              f"{pos['hi_day']:%d %b %Y})",
-             "at its 12-month low" if pos['last'] <= pos['lo'] else
-             f"{_pct(pos['last'], pos['lo']):.0f}% above the low ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %Y})"]
+             ("at its 12-month low" if since is None else f"at {_lo}") if pos['last'] <= pos['lo'] else
+             f"{_pct(pos['last'], pos['lo']):.0f}% above {_lo} ({pos['lo']:.{dec}f}, {pos['lo_day']:%d %b %Y})"]
     if pos['ref'] is not None:
         _w = _pct(pos['last'], pos['ref'])
         _what = ("median close" if "Oct to Dec 2025" in level_name or "Q4 2025" in level_name
@@ -2243,7 +2268,7 @@ WATCH = {
         "number": None,
         "policy": [(dt.date(2026, 12, 21), dt.date(2027, 1, 20),
                     "Gulf oil exports fell by nearly 1 mb/d in November to 17.8 mb/d, 28% below the IEA's pre-war "
-                    "baseline (IEA Oil Market Report, 11 Dec). Its next report is on 20 Jan 2027.",
+                    "baseline (IEA Oil Market Report, 11 Dec). The next Oil Market Report is on 20 Jan 2027.",
                     "A faster Gulf recovery adds supply and weighs on Brent.")],
         "so": ""},
     # EIA weekly series WCESTUS1 (commercial crude stocks excluding SPR): 424.555m barrels on 4 Dec, 422.481m on
@@ -3060,7 +3085,9 @@ def forward_curve(root, n=12, today=None):
             df['Common price'] = [float(_have.at[_cd, c]) for c in df['Contract']]
     df['Ago day'], df['Ago price'] = pd.NaT, np.nan
     if len(df) >= 2:
-        _ref = df['Common day'].iloc[0] if pd.notna(df['Common day'].iloc[0]) else df['Last trade'].max()
+        # A month before the day the curve is drawn on: the common day when the page draws it (curve_one_day),
+        # else the latest prices' day (diesel on 21 Dec 2026: a spread of 21 Dec against 18 Nov, audit6 r/04 C3).
+        _ref = df['Common day'].iloc[0] if curve_one_day(df) else df['Last trade'].max()
         _ago = curve_month_ago(closes, list(df['Contract']), _ref)
         if _ago is not None:
             df['Ago day'], df['Ago price'] = _ago[0], _ago[1]
@@ -3200,8 +3227,9 @@ def curve_flagged(curve, now=None):
         if row.get('Note') and not (settled and row['Note'] == CURVE_ONE_PRICE):
             why.append(row['Note'])
         if settled:
+            # Named as the Contracts-used column names it: a settlement for a settled-only root, else a close.
             if row['Last trade'].normalize() < curve['Last trade'].max().normalize():
-                why.append(f"last price of {row['Last trade']:%d %b}")
+                why.append(f"{close_word_of(row['Contract'])} of {row['Last trade']:%d %b}")
             if why:
                 out.append((i, ", ".join(why)))
             continue
@@ -3211,10 +3239,53 @@ def curve_flagged(curve, now=None):
             why.append(f"last traded in the hour from {h:%d %b %H:%M} Berlin time"
                        + (f", the front month has moved {_moved:+.1f}% since" if pd.notna(_moved) else ""))
         elif pd.isna(h) and pd.notna(ref) and row['Last trade'].normalize() < ref.tz_localize(None).normalize():
-            why.append(f"last price of {row['Last trade']:%d %b}")
+            why.append(f"latest price of {row['Last trade']:%d %b}")
         if why:
             out.append((i, ", ".join(why)))
     return out
+
+
+def close_word_of(contract):
+    """'settlement' for a monthly contract of a settled-only series (NY Harbor ULSD, HO...NYM), else 'close': the
+    word of a finished day's price (Lead decision 5), for the forward curve's notes and Contracts-used columns."""
+    roots = {CURVE_ROOTS[t][0] for t in SETTLED_ONLY if t in CURVE_ROOTS}
+    return "settlement" if any(str(contract).startswith(r) for r in roots) else "close"
+
+
+def contracts_table(curve, use_common, plot_day, unit, dec, now=None):
+    """The Risk page's "Contracts used" table of the forward curve `curve` (forward_curve). Each price sits under the
+    name of what it is, by its row's state (futures_row_state, Lead decision 5): "<Close or Settlement> (unit)" for a
+    finished day ("Settlement" for a settled-only root, close_word_of), "Latest price (unit)" for a row not yet
+    finished; a curve whose rows mix the two gets both columns, each row filled in one (NY Harbor ULSD on 21 Dec
+    2026: 11 latest prices of 21 Dec and the Nov-27 settlement of 18 Dec, audit6 r/04 A1, r/08 A1). When the curve
+    is drawn on one common day (`use_common`), its prices come first under "<kind> <day> (unit)" and a contract's
+    later price, if any, follows in the same two columns. "Price date" is the date of Yahoo Finance's last daily
+    row, which can carry no trade; "Last hour traded (Berlin time)" is the last hour with one (audit6 r/04 B3)."""
+    close_w = close_word_of(curve['Contract'].iloc[0]).capitalize() if len(curve) else "Close"
+
+    def kind(day):
+        return close_w if futures_row_state(day, now) == 'close' else "Latest price"
+
+    fmt = (lambda v: f"{v:.{dec}f}")
+    out = pd.DataFrame({'Contract': curve['Contract'],
+                        'Delivery': curve['Delivery'].map(lambda d: f"{pd.Timestamp(d):%b-%y}")})
+    latest = curve['Latest price'] if use_common and 'Latest price' in curve else curve['Price']
+    if use_common:
+        out[f"{kind(plot_day)} {pd.Timestamp(plot_day):%d %b} ({unit})"] = curve['Price'].map(fmt)
+        later = curve['Last trade'].dt.normalize() > pd.Timestamp(plot_day).normalize()
+    else:
+        later = pd.Series(True, index=curve.index)
+    kinds = [kind(d) for d in curve['Last trade']]
+    for k in (close_w, "Latest price"):
+        col = [fmt(v) if l and kk == k else "" for v, l, kk in zip(latest, later, kinds)]
+        if any(col):
+            out[f"{k} ({unit})"] = col
+    out['Price date'] = curve['Last trade'].dt.strftime('%d %b %Y')
+    out['Note'] = curve['Note'] if 'Note' in curve else ""
+    out['Last hour traded (Berlin time)'] = (curve['Last hour'].map(lambda t: f"{t:%d %b %H:%M}" if pd.notna(t)
+                                                                    else "n/a")
+                                             if 'Last hour' in curve else "n/a")
+    return out.reset_index(drop=True)
 
 
 EXPIRY_RULES = {
@@ -3266,6 +3337,10 @@ for _d in (dt.date(2026, 1, 19), dt.date(2026, 2, 16), dt.date(2026, 5, 25), dt.
         break
 LONDON_BDAYS = np.busdaycalendar(holidays=sorted(_LONDON_HOLIDAYS))
 NYMEX_BDAYS = np.busdaycalendar(holidays=sorted(_NYMEX_HOLIDAYS))
+# Borsa Italiana: weekdays without the days _milan_closed lists (1 Jan, Good Friday, Easter Monday, 1 May, 24 to 26
+# and 31 Dec), so a missing CARB.MI row is named as TTF's and CARB.L's are (audit6 r/10 B2).
+MILAN_BDAYS = np.busdaycalendar(holidays=sorted(
+    d.date() for d in pd.bdate_range("2000-01-01", "2040-12-31") if _milan_closed(d)))
 _LONDON_NYMEX_BDAYS = np.busdaycalendar(holidays=sorted(_LONDON_HOLIDAYS | _NYMEX_HOLIDAYS))
 EXPIRY_CALENDARS = {"CL": NYMEX_BDAYS, "BZ": LONDON_BDAYS, "TTF": _LONDON_NYMEX_BDAYS, "HO": NYMEX_BDAYS}
 # The calendar of the continuous series' own trading days, for the day after an expiry (rule_roll_days):

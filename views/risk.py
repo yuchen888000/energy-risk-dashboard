@@ -91,7 +91,7 @@ SCENARIOS = [
 with st.sidebar.expander("Methodology: Risk page"):
     st.markdown(f"""
     - **30-Day Rolling Volatility**: equal-weighted standard deviation of simple daily returns
-      over 30 trading days, shown annualised (daily x √252) with the daily figure in brackets. This is a
+      over 30 trading days, shown annualised (daily × √252) with the daily figure in brackets. This is a
       simplification: RiskMetrics uses exponentially weighted (EWMA) log returns.
     - **Rolling Correlation**: Pearson correlation of daily returns with the comparison commodity over 30 days.
       Gaps in the volatility and correlation lines are periods without usable prices, left blank.
@@ -100,8 +100,8 @@ with st.sidebar.expander("Methodology: Risk page"):
       linear interpolation between the two nearest days; ES averages the days at or below
       the 2.5% quantile.
     - **Backtest now**: the summary at the top also counts the VaR 95% exceptions of the last 60 days (3 expected)
-      and calls them too many or too few only when Kupiec rejects at 5% on those 60 days. Kupiec does not reject
-      1 to 6.
+      and calls them too many or too few only when Kupiec rejects at 5% on those 60 days. On 60 days Kupiec does not
+      reject (accepts 1 to 6).
     - **GARCH(1,1) Forecast**: Student-t GARCH; daily volatility forecast for each of the next
       10 days, and the 10-day holding-period volatility.
     - **Volatility references**: two references that do not roll with the market: the multiple of
@@ -164,7 +164,10 @@ if _hdr:
     _pos_hi = ("its 12-month high" if _pos_first is None or _pos_first <= pd.Timestamp(_hdr['day'])
                - pd.DateOffset(years=1) + pd.Timedelta(days=7) else f"its high since {_pos_first:%b %Y}")
     _lvl = common.vol_summary(core, past_end=end_date < common.berlin_today()).get('level_name', common.Q4_LEVEL)
-    common.fold_caption(common.price_position_line(_pos, common.PRICE_DECIMALS.get(commodity['ticker'], 2), _lvl),
+    # The caption names the span as the top box does (audit6 r/10 B3).
+    common.fold_caption(common.price_position_line(_pos, common.PRICE_DECIMALS.get(commodity['ticker'], 2), _lvl,
+                                                   since=None if _pos_hi == "its 12-month high"
+                                                   else _pos_hi.removeprefix("its high since ")),
                         fold=False)
 else:
     _pos, _pos_hi = None, "its 12-month high"
@@ -298,7 +301,7 @@ _cmp_line = common.break_gaps(common.load_close(compare_ticker, start_date, end_
 _px_scale, _px_unit = ((common.GALLONS_PER_BARREL, "$/barrel") if commodity['ticker'] == "HO=F"
                        else (1, commodity['unit']))
 ax.plot(_px_line.index, _px_line * _px_scale, color=commodity['color'],
-        label=f'{selected_commodity} ({_px_unit}' + (", x 42 gallons)" if _px_scale != 1 else ")"), linewidth=1.5)
+        label=f'{selected_commodity} ({_px_unit}' + (", × 42 gallons)" if _px_scale != 1 else ")"), linewidth=1.5)
 # Two series in the same unit (Brent and WTI, $/barrel) share one axis, so their levels can be compared; otherwise the
 # comparison gets its own axis.
 _same_unit = f"({_px_unit})" in compare_label
@@ -387,7 +390,7 @@ if commodity['ticker'] == "HO=F":
             ax_cr.legend(fontsize=8, loc='upper left')
         ax_cr.axhline(0, color='gray', linewidth=0.6)
         ax_cr.set_ylabel("$/barrel")
-        ax_cr.set_title("NY Harbor diesel minus Brent futures, $/barrel")
+        ax_cr.set_title("Diesel crack spread (NY Harbor ULSD minus NYMEX Brent), $/barrel")
         plt.tight_layout()
         st.pyplot(fig_cr)
         # Direction against a month ago and against Oct to Dec 2025, the quarter the volatility heading uses.
@@ -396,17 +399,22 @@ if commodity['ticker'] == "HO=F":
         _cr_lvl = _vs.get("level_name", common.Q4_LEVEL).removeprefix("the ")
         _ho_m = common.front_by_rule("HO", _cr_day)
         _bz_m = common.front_by_rule("BZ", _cr_day)
+        # The front contracts a month ago, named when a leg has rolled since (audit6 r/04 B2).
+        _ho_m0 = common.front_by_rule("HO", _cr_ago[0]) if _cr_ago else None
+        _bz_m0 = common.front_by_rule("BZ", _cr_ago[0]) if _cr_ago else None
         st.markdown(f"**{_cr_now:.2f} $/barrel** on {_cr_day:%d %b %Y}"
                     + (" (latest price, not yet the settlement)" if _cr_state != 'close' else "")
-                    + (f", diesel {_ho_m:%b-%y} against Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
-                    + (f" · a month ago {_cr_ago[1]:.2f} ({_cr_ago[0]:%d %b})" if _cr_ago else "")
+                    + (f", diesel {_ho_m:%b-%y} minus Brent {_bz_m:%b-%y}" if _ho_m and _bz_m else "")
+                    + (f" · a month ago {_cr_ago[1]:.2f} ({_cr_ago[0]:%d %b}"
+                       + (f", diesel {_ho_m0:%b-%y} minus Brent {_bz_m0:%b-%y})"
+                          if _ho_m0 and _bz_m0 and (_ho_m0, _bz_m0) != (_ho_m, _bz_m) else ")") if _cr_ago else "")
                     + (f" · {_cr_lvl} {_cr_q.median():.2f} (median)"
                        if len(_cr_q) >= 40 and _cr_day > common.PREWAR_END else "")
                     + f" · last 12 months {_cr_12m.min():.2f} to {_cr_12m.max():.2f} · "
                     f"{_cr_rank} since {_crack_all.index[0]:%b %Y}")
         st.caption("A US diesel crack spread: NY Harbor ULSD minus NYMEX Brent, not the ICE gasoil crack (the "
                    "European benchmark) and not a refinery margin.",
-                   help="One barrel of NY Harbor ULSD (`HO=F` x 42 gallons) minus one barrel of NYMEX Brent "
+                   help="One barrel of NY Harbor ULSD (`HO=F` × 42 gallons) minus one barrel of NYMEX Brent "
                             "futures (`BZ=F`, not Dated Brent), each at its front month by the exchange rule: Brent's "
                             "delivers one month later"
                             + (f"; from {_fixed[0]:%d %b %Y}, when a series had already moved to the next contract, "
@@ -417,12 +425,33 @@ if commodity['ticker'] == "HO=F":
                             "2026: Brent May-26 expired at 118.35, Jun-26 103.97).")
         # For the answer at the top: the crack now and a month ago, and how much of diesel's move over the month it
         # explains (diesel x 42 = crack + Brent on every day both have a close; 2026-12 audits r/04, r/23, r/29, r/30).
+        # The split is taken on the contracts that are front on the crack's day, read on both days, so a roll in the
+        # month (both legs rolled on 01 Dec 2026) does not count the gap between two contracts as a move (audit6
+        # r/04 B2, r/09 B5: Brent Feb-27 rose 0.85 while the front-month series fell 1.93). Without those contracts'
+        # prices a month ago, the front-month series are used and the sentence says so.
         if _cr_ago:
-            _d42 = (_ho_all * common.GALLONS_PER_BARREL).reindex(_crack_all.index)
-            _bz_c = _bz_all.reindex(_crack_all.index)
-            _cr_brief = dict(now=_cr_now, ago=_cr_ago[1], ago_day=_cr_ago[0],
-                             d_diesel=float(_d42.loc[_cr_day] - _d42.loc[_cr_ago[0]]),
-                             d_crack=_cr_now - _cr_ago[1], d_brent=float(_bz_c.loc[_cr_day] - _bz_c.loc[_cr_ago[0]]))
+            _ho_c = common.shared_download("HO=F", common._DATA_START)
+            _bz_d = common.shared_download("BZ=F", common._DATA_START)
+            _hs = common.contract_symbol("HO", _ho_m) if _ho_m else None
+            _bs = common.contract_symbol("BZ", _bz_m) if _bz_m else None
+            _same = None
+            _rolled = (_ho_m0, _bz_m0) != (_ho_m, _bz_m)
+            if _rolled and _hs in _ho_c and _bs in _bz_d:
+                _hv = [_ho_c[_hs].get(d) for d in (_cr_ago[0], _cr_day)]
+                _bv = [_bz_d[_bs].get(d) for d in (_cr_ago[0], _cr_day)]
+                if all(v is not None and pd.notna(v) for v in _hv + _bv):
+                    _same = ([float(v) * common.GALLONS_PER_BARREL for v in _hv], [float(v) for v in _bv])
+            if _same is not None:
+                (_h0, _h1), (_b0, _b1) = _same
+                _d_diesel, _d_brent = _h1 - _h0, _b1 - _b0
+            else:
+                _d42 = (_ho_all * common.GALLONS_PER_BARREL).reindex(_crack_all.index)
+                _bz_c = _bz_all.reindex(_crack_all.index)
+                _d_diesel = float(_d42.loc[_cr_day] - _d42.loc[_cr_ago[0]])
+                _d_brent = float(_bz_c.loc[_cr_day] - _bz_c.loc[_cr_ago[0]])
+            _cr_brief = dict(now=_cr_now, ago=_cr_now - (_d_diesel - _d_brent) if _same else _cr_ago[1],
+                             ago_day=_cr_ago[0], d_diesel=_d_diesel, d_crack=_d_diesel - _d_brent, d_brent=_d_brent,
+                             rolled=_rolled, same=_same is not None, ho_m=_ho_m, bz_m=_bz_m)
 
 # ─── Section 2b: Forward Curve ───
 _MIN_CONTRACTS = 3
@@ -461,15 +490,15 @@ else:
         front, back = curve.iloc[0], curve.iloc[-1]
         # On a past end date the curve is still today's (Yahoo Finance no longer lists the contracts that traded
         # then), so the tiles would put today's front month next to a header of another date: say it before them
-        # and date the tiles.
-        # Diesel's header shows the last settlement while the curve has the latest prices: the tiles are dated so the
-        # two prices of the same contract are not read as one.
-        _asof_pfx = (f"{_plot_day:%d %b %Y} latest price, not the settlement, "
-                     if (commodity['ticker'] in common.SETTLED_ONLY and not _past_end
-                         and common.futures_row_state(_plot_day) != 'close')
-                     else f"{_plot_day:%d %b %Y}, " if (_past_end or _use_common
-                                                        or commodity['ticker'] in common.SETTLED_ONLY)
-                     else "")
+        # and date the TTF tiles. The oil and diesel front tile always names its kind of price and its day, in the
+        # header tile's pattern (audit6 r/04 C1, r/08 B1).
+        _asof_pfx = f"{_plot_day:%d %b %Y}, " if (_past_end or _use_common) else ""
+        # A finished day's price is a settlement for a settled-only series (diesel), else a close; a row not yet
+        # finished is a latest price (Lead decision 5, common.futures_row_state).
+        _close_w = common.close_word_of(common.contract_symbol(curve_root, curve.iloc[0]['Delivery'])).capitalize()
+
+        def _kind_of(day):
+            return _close_w if common.futures_row_state(day) == 'close' else "Latest price"
         if _past_end:
             st.markdown(f"⚠️ This curve is today's ({last_trade:%d %b %Y}), not as of the end date "
                         f"({end_date:%d %b %Y}). The page draws the curve from the latest prices only.")
@@ -633,7 +662,9 @@ else:
                                                   _expiry + pd.Timedelta(days=1))
                      if _expiry is not None else None)
             _soon = _left is not None and _left < 3
-            fc2.metric(f"{_asof_pfx}Front month ({front['Delivery']:%b-%y}" + (f", expires {_expiry:%d %b}" if _soon else "") + ")",
+            _fday = _plot_day if _use_common else front['Last trade']
+            fc2.metric(f"{_kind_of(_fday)}, front month {front['Delivery']:%b-%y} ({_fday:%d %b})"
+                       + (f", expires {_expiry:%d %b}" if _soon else ""),
                        f"{front['Price']:.{_dec}f} {curve_unit}",
                        help=_exp_help)
             if _soon:
@@ -642,9 +673,14 @@ else:
                 _rc = core['rolls'] if not _past_end else None
                 _moved = [(t, m) for t, m, _, _ in (_rc['rolls'] if _rc else [])
                           if common.contract_delivery(m, curve_root) > front['Delivery']]
+                # Else the price header's finding for its day, so the tile and the header caption say one thing.
+                _tr = _hdr.get('tracked') if _hdr else None
+                _tr_m = common.contract_delivery(_tr, curve_root) if _tr else None
                 _follows = (f"`{commodity['ticker']}` has followed the "
                             f"{common.contract_delivery(_moved[-1][1], curve_root):%b-%y} contract since "
                             f"{_moved[-1][0]:%d %b}." if _moved else
+                            f"`{commodity['ticker']}` shows the {_tr_m:%b-%y} contract on {_hdr['day']:%d %b}."
+                            if _tr_m is not None and _tr_m > front['Delivery'] else
                             f"`{commodity['ticker']}` may already follow the next contract.")
                 _to_go = (f"{last_trade:%d %b} is its last trading day." if _left == 0 else
                           f"{_left} business day{'s' if _left != 1 else ''} to expiry after the {last_trade:%d %b} close.")
@@ -705,28 +741,14 @@ else:
         plt.tight_layout()
         st.pyplot(fig_fc)
         if _flagged:
-            st.markdown("⚠️ Hollow points are less comparable with the rest of the curve (one trade that day, "
+            st.markdown("⚠️ Hollow points are less comparable with the rest of the curve (one price that day, "
                         "another time or the saved copy): "
                         + " ".join(f"{curve.iloc[i]['Delivery']:%b-%y}: {w}." for i, w in _flagged),
                         help="The gap to a hollow point can be timing as well as curve shape.")
 
-        # The price column by what it holds (Lead decision 5): settlements for a settled-only series, closes when
-        # every row is a finished day, latest prices otherwise.
-        _px_kind = ("Settlement" if commodity['ticker'] in common.SETTLED_ONLY else
-                    "Close" if _curve_words['state'] == 'close' else "Latest price")
+        # Each price under the name of what it is, by its row's state (Lead decision 5, common.contracts_table).
         with st.expander("Contracts used"):
-            _tbl = curve.assign(Delivery=curve['Delivery'].map(lambda d: f"{d:%b-%y}"),
-                                Price=curve['Price'].map(lambda v: f"{v:.{_dec}f}"),
-                                **{'Last trade': curve['Last trade'].dt.strftime('%d %b %Y'),
-                                   'Last hour': curve['Last hour'].map(
-                                       lambda t: f"{t:%d %b %H:%M}" if pd.notna(t) else "n/a")})
-            if _use_common:
-                _tbl['Latest price'] = curve['Latest price'].map(lambda v: f"{v:.{_dec}f}")
-            st.dataframe(_tbl.drop(columns=['Front since', 'Common day', 'Common price', 'Ago day', 'Ago price',
-                                            'Season'], errors='ignore')
-                         .rename(columns={'Last hour': 'Last hour traded (Berlin time)',
-                                          'Price': f"{'Close ' + format(_plot_day, '%d %b') if _use_common else _px_kind} ({curve_unit})",
-                                          'Latest price': f'Latest price ({curve_unit})'}),
+            st.dataframe(common.contracts_table(curve, _use_common, _plot_day, curve_unit, _dec),
                          width="stretch", hide_index=True)
         _folded("How the curve is built",
                 shape_note
@@ -853,7 +875,7 @@ with vcol1:
     fig_v, ax_v = plt.subplots(figsize=(7, 3.5))
     ax_v.plot(_vol_line.index, _vol_line * ANNUAL, color=commodity['color'], linewidth=1)
     ax_v.set_ylabel('Volatility, annualised (%)')
-    ax_v.set_title(f'{selected_commodity}: 30-day rolling volatility, annualised (daily x √252)', fontsize=9)
+    ax_v.set_title(f'{selected_commodity}: 30-day rolling volatility, annualised (daily × √252)', fontsize=9)
     plt.tight_layout()
     st.pyplot(fig_v)
 with vcol2:
@@ -873,6 +895,13 @@ with vcol2:
 st.subheader("Where Volatility Is Heading: GARCH Forecast")
 
 garch = common.fit_garch(returns_clean, avg_vol)
+_GARCH_MIN_RETURNS = 250   # about a year of trading days
+if garch is not None and returns_clean.notna().sum() < _GARCH_MIN_RETURNS:
+    # A short download (Yahoo returning 60 rows of BZ=F, audit6 r/10 B3) still fits: say how little it rests on.
+    _gr = returns_clean.dropna()
+    st.caption(f"⚠️ GARCH is fitted on only {len(_gr)} daily returns ({_gr.index.min():%d %b %Y} to "
+               f"{_gr.index.max():%d %b %Y}), fewer than {_GARCH_MIN_RETURNS}: its parameters and forecasts are "
+               "imprecise.")
 if garch is not None:
     forecast_vol = pd.Series(garch['forecast_vol'])
     current_cond_vol = garch['current_cond_vol']
@@ -889,7 +918,7 @@ if garch is not None:
                help="Forecast of daily volatility 10 trading days ahead: of a single day's return, not of a 10-day period.")
     gc4.metric("10-day holding-period volatility", f"{cum_10d * np.sqrt(252 / 10):.0f}% ann. ({cum_10d:.2f}% over 10 days)",
                help="Volatility of the cumulative return over the next 10 trading days: square root of the sum "
-                    "of the 10 daily forecast variances; annualised x √(252/10).")
+                    "of the 10 daily forecast variances; annualised × √(252/10).")
     _rc = core.get('rolls')
     _g_adj_txt = ""   # the forecast with the roll days adjusted: on the page when it differs, else in the parameters
     if _rc and _rc.get('rolls'):
@@ -985,8 +1014,9 @@ if garch is not None:
                     "high persistence (close to 1)" if persistence > 0.95 else "moderate persistence"))
         if garch.get('nu') is not None:
             st.write(f"**Student-t degrees of freedom (ν):** {garch['nu']:.2f} (lower means fatter tails)")
-        st.write(f"**Reference level: average 30-day volatility over the selected range = "
-                 f"{common.fmt_vol(avg_vol)}**. (The Market page's GARCH check uses the 3-year average instead.)")
+        # The selected-range average, named as the tile names it: "reference" is the Q4 2025 level only (audit6 r/08 B3).
+        st.write(f"**Average 30-day volatility over the selected range: {common.fmt_vol(avg_vol)}**. The Market "
+                 "page's GARCH check uses the 3-year average instead.")
         if garch['garch_long_run_ok']:
             st.write(f"GARCH long-run volatility √(ω / (1 − α − β)) = {common.fmt_vol(garch['garch_long_run'])}, "
                      "the level the forecast reverts to.")
@@ -1022,7 +1052,7 @@ _recent_ret = returns_clean.tail(var_days)
 
 _n_tail = int((_recent_ret <= np.percentile(_recent_ret, 2.5)).sum())
 
-# Contract roll days of the series (Brent and NY Harbor ULSD): the first trading day after the front contract's last
+# Contract roll days of the series (Brent, WTI and NY Harbor ULSD): the first trading day after the front contract's last
 # trading day, when the continuous series moves to the next contract and that day's return includes the gap between
 # two contracts. They stay in the VaR; the VaR and ES without them are on a line below, and the max daily loss leads
 # with the worst day that is not a roll day (Brent 01 Apr 2026: -14.52%, while WTI fell 1.24% that day).
@@ -1030,15 +1060,18 @@ _roll_days, _roll_what = None, ""
 if commodity['ticker'] == "BZ=F":
     # Rule days corrected by the roll check of the latest 30-day window (Yahoo can switch on another day).
     _roll_days = common.brent_roll_set(df_analysis['Price'].dropna().index, core['rolls'])
-    _roll_what = ("a Brent roll day (the first trading day after an ICE Brent contract's last trading day, or the "
+    _roll_what = ("a Brent roll day (the first trading day after a NYMEX Brent contract's last trading day, or the "
                   "day the roll check found the switch)")
-elif commodity['ticker'] == "HO=F":
+elif commodity['ticker'] in ("HO=F", "CL=F"):
     # HO=F moves to the next contract on the first trading day after the front contract's last trading day (Yahoo's
     # HO=F equalled EIA's NYMEX ULSD contract 1 on all 1,819 common days from 2017 to Apr 2024), so that day's return
     # includes the gap between two contracts (1 Nov 2022: HO=F -13.6%, the December contract itself -1.4%).
-    _roll_days = pd.DatetimeIndex(sorted(d for d, (_m, _exp) in common.rule_roll_days("HO", returns_clean.index).items()
-                                         if d > _exp.normalize()))
-    _roll_what = ("a NY Harbor ULSD roll day (the first trading day after a contract's last trading day)")
+    # CL=F the same way (the 23 Nov 2026 roll: WTI Dec-26 expired on 20 Nov; audit6 r/04 B1: WTI had the roll days in
+    # its backtest but no figures without them).
+    _roll_days = pd.DatetimeIndex(sorted(d for d, (_m, _exp) in common.rule_roll_days(
+        common.CURVE_ROOTS[commodity['ticker']][0], returns_clean.index).items() if d > _exp.normalize()))
+    _roll_what = (("a NY Harbor ULSD" if commodity['ticker'] == "HO=F" else "a WTI")
+                  + " roll day (the first trading day after a contract's last trading day)")
 _ex_roll, _n_roll_in, _var99_ex = common.without_roll_days(_recent_ret, _roll_days)
 
 vc1, vc2, vc3, vc4 = st.columns(4)
@@ -1212,13 +1245,13 @@ if len(_bt) >= 100:
                       "available; widen the date range.")
     # Whether the VaR holds now, not only over the year: the exceptions of the last 60 days (2026-12 audit r/28).
     _x60 = int(_bt['Exc95'].tail(60).sum()) if _n >= 60 else None
-    # Exceptions on contract roll days, where part of the move can be the gap between two contracts: Brent and
-    # diesel by the roll days above, WTI and TTF by the exchange rule (the day after the front contract's last
-    # trading day). Without them diesel's backtest passes (2026-12 audit r/18).
+    # Exceptions on contract roll days, where part of the move can be the gap between two contracts: Brent, WTI and
+    # diesel by the roll days above (the same days as the VaR without roll days), TTF by the exchange rule (the day
+    # after the front contract's last trading day). Without them diesel's backtest passes (2026-12 audit r/18).
     _bt_rolls = (_roll_days if _roll_days is not None else
                  pd.DatetimeIndex(sorted(d for d, (_m, _e) in common.rule_roll_days(
                      common.CURVE_ROOTS[commodity['ticker']][0], _bt.index).items() if d > _e.normalize()))
-                 if commodity['ticker'] in ("CL=F", "TTF=F") else None)
+                 if commodity['ticker'] == "TTF=F" else None)
     _rx = common.roll_exceptions(_bt, _bt_rolls)
     _rx_txt = ("" if _rx is None else
                f" {_rx['on_roll']} of the {_rows[0]['Exceptions']} VaR 95% exceptions "
@@ -1262,10 +1295,15 @@ def _brief():
         out.append(f"**{selected_commodity}: {_hdr['last']:.{common.PRICE_DECIMALS.get(commodity['ticker'], 2)}f} "
                    f"{_u} on {_hdr['day']:%d %b}**" + (" (" + ", ".join(_bits) + ")" if _bits else "") + ".")
     if _cr_brief:
-        # Diesel x 42 = crack + Brent, so the month's move splits exactly into the two.
-        out.append(f"The crack spread is {_cr_brief['now']:.2f} $/barrel, against {_cr_brief['ago']:.2f} on "
-                   f"{_cr_brief['ago_day']:%d %b}. Over that month diesel moved {_cr_brief['d_diesel']:+.2f} $/barrel: "
-                   f"{_cr_brief['d_crack']:+.2f} from the crack spread and {_cr_brief['d_brent']:+.2f} from Brent.")
+        # Diesel × 42 = crack + Brent, so the month's move splits exactly into the two. Across a roll the split is of
+        # the crack's day's contracts, named; without their prices, of the front months, said so.
+        _cb = _cr_brief
+        _on = ("" if not _cb['rolled'] else
+               f" on the same contracts (diesel {_cb['ho_m']:%b-%y}, Brent {_cb['bz_m']:%b-%y})" if _cb['same'] else
+               " (front months, across a contract roll)")
+        out.append(f"The diesel crack spread is {_cb['now']:.2f} $/barrel, against {_cb['ago']:.2f} on "
+                   f"{_cb['ago_day']:%d %b}{_on}. Over that month diesel moved {_cb['d_diesel']:+.2f} $/barrel: "
+                   f"{_cb['d_crack']:+.2f} from the crack spread and {_cb['d_brent']:+.2f} from Brent.")
     if latest_vol is not None:
         # Two references, each said plainly as above or below (the average since 2020 is left out: the 2020 and 2022
         # crises lift it above most days, 2026-12 audits r/02, r/12, r/17).
