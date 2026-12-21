@@ -12,6 +12,21 @@ A multi-page risk analytics app for European energy markets, built with Python a
 
 The sidebar holds the shared settings (commodity: TTF Natural Gas, WTI Crude Oil, Brent Crude Oil, NY Harbor diesel (ULSD) or EU Carbon ETC (CARB.L, USD); date range), and the selection carries across pages.
 
+## "To watch" data
+
+The "To watch" line under each page's answer has three parts: a number that updates itself, at most one dated policy line, and which way it moves the price.
+
+- WTI and diesel: US commercial crude and distillate stocks from the US EIA weekly series pages (no key needed), refreshed after each Wednesday release.
+- TTF: EU gas storage from GIE AGSI+, which needs a free API key. Without the key the page shows the dated storage line written in `common.WATCH`.
+
+To add the AGSI+ key on Streamlit Cloud: open the app, click **Manage app** (lower right), then the ⋮ menu, **Settings**, and the **Secrets** tab. Add this line with your own key between the quotes, then click **Save**:
+
+```toml
+AGSI_API_KEY = "your-key-here"
+```
+
+The app reads it as `st.secrets["AGSI_API_KEY"]`; if the storage line does not change within a few minutes, reboot the app from the same ⋮ menu. Never put the key in the code or in a committed file. The key comes from registering at https://agsi.gie.eu/.
+
 ## Project Context
 
 Built as a FinTech portfolio project during my Master's in International Economics at the Geneva Graduate Institute (IHEID).

@@ -2190,62 +2190,93 @@ def price_position_line(pos, dec=2, level_name="the Q4 2025 level"):
     return f"Price on {pos['day']:%d %b}: " + ", ".join(parts) + "."
 
 
-# One dated line per commodity on what to watch next: (date checked, last day it is shown, text). After its last
-# day a line is not shown (watch_line), and tests/test_watch.py fails, so a stale fact cannot stay on the page.
-# Every fact was checked on 20 Dec 2026 against the source in the comment above its line.
+# "To watch" per commodity: an automatic number line first (watch_data: EIA weekly stocks for WTI and diesel, GIE
+# AGSI+ EU gas storage for TTF), then at most one dated manual policy line, then one direction sentence.
+#   number: (date checked, last day it is shown, the numbers as typed from the source): the dated fallback shown when
+#           the automatic number fails or (TTF) no AGSI+ key is set; written by the same function as the automatic
+#           line, so both read alike. After its last day the calendar line of watch_fallback takes its place.
+#   policy: [(date checked, last day it is shown, text, direction sentence while it is shown)]: the first one still
+#           within its last day is shown. tests/test_watch.py fails once one is past its last day.
+#   so:     the direction sentence when no policy line is shown.
+# Every fact was checked against the source in the comment above its line, on its checked date.
 WATCH = {
     # GIE AGSI+ (agsi.gie.eu, EU, read 20 Dec 2026): 55.73% full at the end of gas day 19 Dec 2026, 64.52% at the end
     # of gas day 30 Nov 2026 (both "estimated"; GIE asks to be named as the source). EU ban on Russian LNG: Council
     # press release of 26 Jan 2026 (Regulation phasing out Russian gas imports): a full LNG ban from the start of 2027.
-    "TTF=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
-              "EU gas storage was 55.7% full on 19 Dec, down from 64.5% on 30 Nov (GIE AGSI+). The EU ban on all "
-              "Russian LNG imports applies from 1 Jan 2027. Faster storage draws or fewer LNG cargoes lift TTF."),
+    "TTF=F": {
+        "number": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
+                   {"day": dt.date(2026, 12, 19), "full": 55.73, "cmp": [(dt.date(2026, 11, 30), 64.52)]}),
+        "policy": [(dt.date(2026, 12, 20), dt.date(2026, 12, 31),
+                    "The EU ban on all Russian LNG imports applies from 01 Jan 2027.",
+                    "Faster storage draws or fewer LNG cargoes lift TTF.")],
+        "so": "Faster storage draws lift TTF."},
     # IEA Oil Market Report of 11 Dec 2026 (iea.org/reports/oil-market-report-december-2026, opened 21 Dec 2026):
     # "Gulf oil exports to world markets decreased by nearly 1 mb/d to 17.8 mb/d, putting them 28% below pre-war
     # levels." IEA release schedule (iea.org, OMR product page): next report Wednesday 20 Jan 2027 (IEA_OMR_NEXT).
-    "BZ=F": (dt.date(2026, 12, 21), dt.date(2027, 1, 20),
-             "Gulf oil exports fell by nearly 1 mb/d in November to 17.8 mb/d, 28% below their pre-war level (IEA "
-             "Oil Market Report, 11 Dec). Its next report is on 20 Jan 2027. A faster Gulf recovery adds supply and "
-             "weighs on Brent."),
+    "BZ=F": {
+        "number": None,
+        "policy": [(dt.date(2026, 12, 21), dt.date(2027, 1, 20),
+                    "Gulf oil exports fell by nearly 1 mb/d in November to 17.8 mb/d, 28% below the IEA's pre-war "
+                    "baseline (IEA Oil Market Report, 11 Dec). Its next report is on 20 Jan 2027.",
+                    "A faster Gulf recovery adds supply and weighs on Brent.")],
+        "so": ""},
     # EIA weekly series WCESTUS1 (commercial crude stocks excluding SPR): 424.555m barrels on 4 Dec, 422.481m on
     # 11 Dec 2026; the series page (eia.gov/dnav/pet/hist/LeafHandler.ashx?n=PET&s=WCESTUS1&f=W, opened 21 Dec 2026)
-    # gives "Release Date: 12/16/2026, Next Release Date: 12/23/2026". Five-year average of the same week in 2021 to
-    # 2025 from the same series: 427.7m, so 1.2% below. EIA schedule (eia.gov/petroleum/supply/weekly/schedule.php,
-    # opened 21 Dec 2026): Wednesdays 10:30 New York time (16:30 Berlin), no exception in December 2026. The line ends
-    # on the day of the next release, so it never shows an older week as the latest; eia_watch_fallback follows.
-    "CL=F": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
-             "EIA's weekly US crude stocks were 422.5m barrels in the week to 11 Dec, down 2.1m and 1% below the "
-             "five-year average. Released 16 Dec; next on Wed 23 Dec, 16:30 Berlin time. Draws support WTI."),
+    # gives "Release Date: 12/16/2026, Next Release Date: 12/23/2026". Five-year average of the weeks nearest 11 Dec
+    # in 2021 to 2025 from the same series: 427.7m (watch_data.five_year_average). EIA schedule
+    # (eia.gov/petroleum/supply/weekly/schedule.php, opened 21 Dec 2026): Wednesdays 10:30 New York time (16:30
+    # Berlin), no exception in December 2026. The page reads the same series itself (watch_data); this dated copy is
+    # the fallback and ends on the day of the next release, so it never shows an older week as the latest.
+    "CL=F": {
+        "number": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
+                   {"week": dt.date(2026, 12, 11), "value": 422481.0, "change": 422481.0 - 424555.0,
+                    "avg5": 427700.0, "release": dt.date(2026, 12, 16)}),
+        "policy": [],
+        "so": "Lower stocks lift WTI."},
     # EIA weekly series WDISTUS1 (distillate fuel oil stocks): 112.703m barrels on 4 Dec, 113.340m on 11 Dec 2026,
-    # release 16 Dec, next 23 Dec (series page as for WCESTUS1, opened 21 Dec 2026); five-year average of the same
-    # week in 2021 to 2025: 118.8m, so 4.6% below. Russia: gCaptain/Bloomberg, 31 Oct 2026 ("a general ban on diesel
-    # exports by producers until the end of January", exemptions for certain suppliers, about 2.15m t planned for
-    # November); Enerdata, 4 Nov 2026 (decree to 31 Jan 2027 inclusive, exemptions). Direction: S&P Global, 14 Jul
-    # 2026, European diesel margins "ballooned" after the full ban of 8 Jul and US exports "will also drive crack
-    # strength"; S&P Global, 15 Oct 2026, Russian exports' return "could bring some relief" to Europe. All opened
-    # 21 Dec 2026.
-    "HO=F": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
-             "US distillate stocks (EIA, week to 11 Dec): 113.3m barrels, up 0.6m, 5% below the five-year average. "
-             "Released 16 Dec; next Wed 23 Dec, 16:30 Berlin. Russia bans most diesel exports to "
-             "31 Jan 2027, with quotas for some suppliers. The ban lifted cracks; its end would weigh on them."),
+    # release 16 Dec, next 23 Dec (series page as for WCESTUS1, opened 21 Dec 2026); five-year average as for crude:
+    # 118.8m. Russia: gCaptain/Bloomberg, 31 Oct 2026 ("a general ban on diesel exports by producers until the end of
+    # January", exemptions for certain suppliers, about 2.15m t planned for November); Enerdata, 4 Nov 2026 (decree
+    # to 31 Jan 2027 inclusive, exemptions). Direction: S&P Global, 14 Jul 2026, European diesel margins "ballooned"
+    # after the full ban of 8 Jul and US exports "will also drive crack strength"; S&P Global, 15 Oct 2026, Russian
+    # exports' return "could bring some relief" to Europe. All opened 21 Dec 2026.
+    "HO=F": {
+        "number": (dt.date(2026, 12, 21), dt.date(2026, 12, 23),
+                   {"week": dt.date(2026, 12, 11), "value": 113340.0, "change": 113340.0 - 112703.0,
+                    "avg5": 118800.0, "release": dt.date(2026, 12, 16)}),
+        "policy": [(dt.date(2026, 12, 21), dt.date(2027, 1, 31),
+                    "Russia bans most diesel exports to 31 Jan 2027.",
+                    "Lower stocks lift diesel; the ban's end would weigh on the diesel crack spread.")],
+        "so": "Lower stocks lift diesel."},
     # EEX auction calendars (eex.com, read 20 Dec 2026): 2026 calendar of 24 Nov 2026, last EU auction 14 Dec
     # (2,845,500), EU auctions of 2,791,500 to 3,492,000 in December; 2027 ETS1 calendar of 30 Sep 2026, first EU
     # auction Thu 7 Jan 2027 (2,215,500). 14 Dec clearing price 80.86 EUR/t: EEX auction report (power_data). ETS
     # reform: S&P Global, 14 Dec 2026 (opened 21 Dec 2026): ministers failed to agree on 12 Dec; Parliament "already
     # postponed its own plenary vote on the reforms to January or February"; S&P Global, 9 Dec 2026: "the vote is
-    # expected at the January or February plenary".
-    "CARB.L": (dt.date(2026, 12, 21), dt.date(2027, 1, 7),
-               "EEX's EU allowance auctions restart on 7 Jan 2027, so supply returns after a pause since 14 Dec "
-               "(cleared at €80.86/t). Each EU auction is 2.2m allowances, against 2.8m to 3.5m in December. "
-               "Parliament's vote on the ETS reform is expected in Jan or Feb 2027 (S&P Global, 14 Dec)."),
+    # expected at the January or February plenary". The vote line ends on 14 Jan 2027, before a January plenary
+    # could have voted, so it is checked again then.
+    "CARB.L": {
+        "number": None,
+        "policy": [(dt.date(2026, 12, 21), dt.date(2027, 1, 7),
+                    "EEX's EUA auctions restart on Thu 07 Jan 2027 after a pause since 14 Dec (cleared at "
+                    "80.86 €/t). Each is 2.2m EUAs, against 2.8m to 3.5m in December.",
+                    "Returning auction supply weighs on EUA prices."),
+                   (dt.date(2026, 12, 21), dt.date(2027, 1, 14),
+                    "Parliament's vote on the ETS reform is expected in Jan or Feb 2027 (S&P Global, 14 Dec).",
+                    "A reform that tightens supply would lift EUA prices.")],
+        "so": ""},
     # Proclamation of 30 Jul 2025 (govinfo DCPD-202500810): 15% on refined copper from 1 Jan 2027, 30% from 1 Jan 2028.
     # Reuters via AJOT, 10 Sep 2026: the plan had stalled. Federal Register API (federalregister.gov, 20 Dec 2026): no
     # presidential document on copper published since 1 Nov 2026 and none on public inspection. COMEX against LME:
     # no public LME price to cite, so the line gives no premium.
-    "HG=F": (dt.date(2026, 12, 20), dt.date(2026, 12, 31),
-             "whether the US imposes a duty on refined copper from 1 Jan 2027: 15%, then 30% from 2028, under the "
-             "July 2025 proclamation. A September report said the plan had stalled, and no proclamation had appeared "
-             "in the Federal Register by 20 Dec. A duty would lift COMEX against LME."),
+    "HG=F": {
+        "number": None,
+        "policy": [(dt.date(2026, 12, 20), dt.date(2026, 12, 31),
+                    "whether the US imposes a duty on refined copper from 01 Jan 2027: 15%, then 30% from 2028, under "
+                    "the July 2025 proclamation. A September report said the plan had stalled, and no proclamation "
+                    "had appeared in the Federal Register by 20 Dec.",
+                    "A duty would lift COMEX against LME.")],
+        "so": ""},
 }
 
 
@@ -2355,21 +2386,28 @@ def eia_next_release(now=None):
     return None
 
 
-def watch_fallback(ticker, now=None):
-    """A "to watch" line that cannot go stale, computed from a publication calendar, for when the dated line in WATCH
-    is past its last day (audit r/32: from 30 Dec diesel and WTI, from 1 Jan TTF, had nothing to watch). '' when
-    there is none. `now` as eia_next_release."""
-    today = (now.date() if isinstance(now, dt.datetime) else now) or berlin_today()
+def _calendar_number(ticker, now=None):
+    """The number line's place when neither the automatic nor the dated number can be shown: where and when the next
+    figure comes out, from a publication calendar, so it cannot go stale. '' for a commodity without a number line."""
     if ticker in ("CL=F", "HO=F"):
         t = eia_next_release(now)
         if t is None:
             return ""
-        what, so = (("crude", "Draws support WTI.") if ticker == "CL=F" else ("distillate", "Lower stocks lift diesel."))
-        return (f"EIA's weekly US {what} stocks; the next report is out on {t:%a %d %b %Y} at {t:%H:%M} Berlin "
-                f"time. {so}")
+        what = "commercial crude" if ticker == "CL=F" else "distillate"
+        return f"The US EIA's weekly {what} stocks; the next report is out on {t:%a %d %b %Y} at {t:%H:%M} Berlin time."
     if ticker == "TTF=F":
-        return ("EU gas storage, which GIE AGSI+ publishes for each gas day (agsi.gie.eu). Faster storage draws "
-                "lift TTF.")
+        return "EU gas storage, which GIE AGSI+ publishes for each gas day (agsi.gie.eu)."
+    return ""
+
+
+def watch_fallback(ticker, now=None):
+    """A "to watch" line that cannot go stale, computed from a publication calendar, for when the number and policy
+    lines of WATCH are both missing or past their last day (audit r/32: from 30 Dec diesel and WTI, from 1 Jan TTF,
+    had nothing to watch). '' when there is none. `now` as eia_next_release."""
+    today = (now.date() if isinstance(now, dt.datetime) else now) or berlin_today()
+    number = _calendar_number(ticker, now)
+    if number:
+        return f"{number} {WATCH[ticker]['so']}"
     if ticker == "BZ=F":
         return ("Gulf oil exports in the IEA's monthly Oil Market Report"
                 + (f", next out on {IEA_OMR_NEXT:%d %b %Y}" if today <= IEA_OMR_NEXT else "") + " (iea.org). A "
@@ -2378,22 +2416,85 @@ def watch_fallback(ticker, now=None):
         import power_data   # no import cycle: power_data does not import common
         for last, first in power_data.EEX_YEAR_END_PAUSE.values():
             if last < today <= first:
-                return (f"EEX's EU allowance auctions, paused since {last:%d %b}, resume on {first:%a %d %b %Y}, "
+                return (f"EEX's EUA auctions, paused since {last:%d %b}, resume on {first:%a %d %b %Y}, "
                         "so supply returns.")
-        return "The results of EEX's EU allowance auctions, which EEX publishes after each auction (eex.com)."
+        return "The results of EEX's EUA auctions, which EEX publishes after each auction (eex.com)."
     return ""
 
 
-def watch_line(ticker, today=None):
-    """'To watch (checked <date>): ...' for `ticker` (today in Berlin by default). After the dated line's last day, the
-    computed line of watch_fallback ('To watch: ...'), or '' when there is none."""
+def watch_auto(ticker, now=None):
+    """The automatic numbers for `ticker` (watch_data), or None: no automatic source, no AGSI+ key, or any failure.
+    The EIA fetch is cached per release: the cache key changes at each release time, and in the 3 hours after one
+    it changes every 30 minutes, so a week EIA posts a few minutes late is still picked up soon."""
+    try:
+        import watch_data
+        berlin = ZoneInfo("Europe/Berlin")
+        now = now or pd.Timestamp.now(tz=berlin).to_pydatetime()
+        if ticker in watch_data.EIA_SERIES:
+            nxt, last = eia_next_release(now), eia_next_release(now - dt.timedelta(days=7))
+            slot = nxt.isoformat() if nxt else "none"
+            if last is not None and dt.timedelta(0) <= now - last < dt.timedelta(hours=3):
+                slot += f"/{int(now.timestamp() // 1800)}"
+            return watch_data.eia_numbers(ticker, slot)
+        if ticker == "TTF=F":
+            return watch_data.agsi_numbers(now.date())
+    except Exception:
+        return None
+    return None
+
+
+def _number_sentence(ticker, n, today):
+    """The number line from automatic or dated numbers, or '' when they are too old to show: EIA stocks once the
+    release after theirs is more than a day past (the page then shows the dated or calendar line), AGSI+ storage
+    when its gas day is more than 7 days before `today`."""
+    import watch_data
+    if ticker in watch_data.EIA_SERIES:
+        release = n.get("release") or n["week"] + dt.timedelta(days=5)
+        nxt = eia_next_release(release + dt.timedelta(days=1))
+        if nxt is None or today > nxt.date() + dt.timedelta(days=1):
+            return ""
+        return watch_data.eia_sentence(watch_data.EIA_SERIES[ticker][1], n, nxt)
+    if ticker == "TTF=F":
+        if (today - n["day"]).days > 7:
+            return ""
+        return watch_data.agsi_sentence(n)
+    return ""
+
+
+def watch_line(ticker, today=None, auto=None):
+    """'To watch: <number line> <policy line> <direction>' for `ticker` (today in Berlin by default):
+    1. the number line: automatic (watch_auto, only when `today` is not given, or from `auto`), else the dated
+       number of WATCH while within its last day, else the calendar line (_calendar_number);
+    2. the first policy line of WATCH still within its last day, if any;
+    3. that policy line's direction sentence, or the commodity's own.
+    '(checked <date>)' follows 'To watch' when a dated line is shown (the earliest checked date); the automatic line
+    carries its own dates. With neither a number nor a policy line, watch_fallback; '' when there is nothing.
+    The carbon ETC's euro line (CARB.MI, which the Market page reads) gets the ETC's line."""
+    ticker = {eur: usd for usd, eur in BOOK_EUR_LINE.items()}.get(ticker, ticker)
     if ticker not in WATCH:
         return ""
-    checked, last_day, text = WATCH[ticker]
-    if (today or berlin_today()) > last_day:
-        fb = watch_fallback(ticker, today)
+    w = WATCH[ticker]
+    live = today is None
+    today = today or berlin_today()
+    if auto is None and live:
+        auto = watch_auto(ticker)
+    checked, number = [], ""
+    if auto:
+        number = _number_sentence(ticker, auto, today)
+    if not number and w["number"] and today <= w["number"][1]:
+        number = _number_sentence(ticker, w["number"][2], today)
+        if number:
+            checked.append(w["number"][0])
+    policy = next((p for p in w["policy"] if today <= p[1]), None)
+    if policy:
+        checked.append(policy[0])
+    elif not number:
+        fb = watch_fallback(ticker, None if live else today)
         return f"To watch: {fb}" if fb else ""
-    return f"To watch (checked {checked:%d %b %Y}): {text}"
+    if not number:
+        number = _calendar_number(ticker, None if live else today)
+    text = " ".join(x for x in (number, policy[2] if policy else "", policy[3] if policy else w["so"]) if x)
+    return f"To watch (checked {min(checked):%d %b %Y}): {text}" if checked else f"To watch: {text}"
 
 
 # ─── Cross-commodity returns (correlation matrix, portfolio VaR, positions) ───
