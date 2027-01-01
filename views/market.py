@@ -95,7 +95,8 @@ with st.sidebar.expander("Methodology: Market page"):
       unit: "a barrel", "per barrel", "barrels a day"); for TTF an explicit natural-gas term
       (natural gas, LNG, TTF, gas storage, gas supply, Gazprom, Equinor and similar) or "gas"
       with a European place name, and on the TTF list a European place or a European gas name
-      (TTF, NBP, Gazprom, Equinor, Nord Stream, Groningen, Qatar, Hormuz) in the headline itself; "shale" counts
+      (TTF, NBP, Gazprom, Equinor, Nord Stream, Groningen, Qatar, Hormuz) in the headline itself; for carbon a European place or a name of the
+      EU carbon market (EU ETS, EUA, CBAM, market stability reserve) in the headline itself; "shale" counts
       only with an oil word. Dropped: retail fuel stories ("gas prices" at the pump, prices per litre),
       other oils (palm, olive, cooking oil) and the OPEC Fund, thefts and smuggling unless the headline is about
       crude, exports, tankers, sanctions, a force majeure or an exchange, cartels other than OPEC,
@@ -604,6 +605,23 @@ _EUROPE_GAS = _word_pattern(["TTF", "NBP", "Gazprom", "Equinor", "Nord Stream", 
 
 def is_european_gas(headline):
     return bool(_EUROPE_GEO.search(headline) or _EUROPE_GAS.search(headline))
+
+
+# The carbon list needs the same test (1 Jan 2027): "carbon price" and "carbon market" are also used for China, Canada
+# or Australia. Kept: a European place, or a name that only belongs to the EU carbon market. A bare "ETS" ("ETS
+# reform vote postponed") is kept too, unless the headline names another country that has its own trading system.
+_EUROPE_CARBON = _word_pattern(["EU ETS", "ETS1", "ETS2", "EUA", "CBAM", "carbon border", "market stability reserve"])
+_ETS_WORD = _word_pattern(["ETS"], flags=0)
+_OTHER_ETS = _word_pattern([
+    "China", "Chinese", "Korea", "Korean", "Japan", "Japanese", "Canada", "Canadian", "Quebec", "Ontario",
+    "Australia", "Australian", "New Zealand", "NZ", "India", "Indian", "Indonesia", "Indonesian", "Vietnam",
+    "Vietnamese", "Brazil", "Brazilian", "Mexico", "Mexican", "Turkey", "Turkish", "Turkiye", "Kazakhstan",
+    "California", "Washington", "RGGI"])
+
+
+def is_european_carbon(headline):
+    return bool(_EUROPE_GEO.search(headline) or _EUROPE_CARBON.search(headline)
+                or (_ETS_WORD.search(headline) and not _OTHER_ETS.search(headline)))
 
 
 # US retail fuel stories: "gas prices" meaning petrol at the pump. Dropped for every commodity.
@@ -2101,6 +2119,8 @@ def render_recent_news():
                    "European subject" if KEEP_US else
                    "for TTF the headline must name a European place or a European gas name such as TTF, Gazprom or "
                    "Qatar" if IS_GAS else
+                   "for carbon the headline must name a European place or the EU carbon market, such as EU ETS, EUA or "
+                   "CBAM" if ctx.is_carbon else
                    "the filter drops US domestic stories; it does not require a European subject")
     arts, err, old = gdelt_try(news_data.gdelt_query(commodity['news_query']), NEWS_DAYS)
     # Newest first from GDELT; the caps keep one site from filling the list.
@@ -2113,6 +2133,8 @@ def render_recent_news():
         if not is_relevant(a['title'], commodity_kw_re, gas=IS_GAS, keep_us=KEEP_US):
             continue
         if IS_GAS and not is_european_gas(a['title']):
+            continue
+        if ctx.is_carbon and not is_european_carbon(a['title']):
             continue
         seen.add(k)
         per_site[a['domain']] = per_site.get(a['domain'], 0) + 1

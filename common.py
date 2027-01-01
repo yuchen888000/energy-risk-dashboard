@@ -195,8 +195,9 @@ def build_commodities(carbon):
             # EU carbon market terms only: "carbon" or "emission" alone let in voluntary-credit stories from
             # Indonesia or Uganda and an award for a "carbon innovator" (24 Nov 2026).
             "keywords": ['ETS', 'EU ETS', 'EUA', 'CBAM', 'emissions trading', 'carbon price', 'carbon market',
-                         'carbon permit', 'carbon allowance', 'emission allowance', 'carbon border'],
-            "news_query": '("EU ETS" OR "carbon price" OR "carbon market" OR "emissions trading" OR "carbon allowance")',
+                         'carbon permit', 'carbon allowance', 'emission allowance', 'carbon border',
+                         'market stability reserve'],
+            "news_query": '("EU ETS" OR "carbon price" OR "carbon market" OR "emissions trading" OR "carbon allowance" OR "market stability reserve")',
             "news_term": "carbon",
             "events": "carbon",
         },

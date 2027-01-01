@@ -29,6 +29,21 @@ def test_european_gas(headline, keep):
     assert _ns["is_european_gas"](headline) is keep
 
 
+@pytest.mark.parametrize("headline,keep", [
+    ("European Parliament postpones vote on EU ETS reform until February", True),
+    ("EU lawmakers delay decision on market stability reserve", True),
+    ("ETS reform vote postponed", True),
+    ("Ten EU countries support ETS2 discussions", True),
+    ("India seeks CBAM exemption for steel", True),
+    ("EU and China agree to link carbon market talks", True),
+    ("China carbon market rules remain unclear", False),
+    ("South Korea ETS prices fall", False),
+    ("Canada carbon price faces uncertain future", False),
+])
+def test_european_carbon(headline, keep):
+    assert _ns["is_european_carbon"](headline) is keep
+
+
 def test_dedup_label_before_colon():
     k = _ns["dedup_key"]
     assert (k("B.C. Election Analysis: Questions raised about Conservative plan to triple LNG production")
